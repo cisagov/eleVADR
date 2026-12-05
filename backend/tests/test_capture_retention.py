@@ -1,4 +1,3 @@
-from pathlib import Path
 from backend.auth.capture_store import MongoCaptureStore
 
 class Cursor(list):

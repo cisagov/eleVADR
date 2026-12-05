@@ -1,11 +1,14 @@
 """Transport-neutral reference analysis service for backend handoff."""
 from __future__ import annotations
 
+import logging
 from typing import Any, Mapping
 
 from backend.adapters.detection_context_adapter import compile_detection_context_metadata
 from backend.integration.detector_runtime import ensure_detector_package
+from backend.integration.finding_correlation import correlate_serialized_results
 from backend.integration.finding_provenance import attach_finding_provenance
+from backend.integration.finding_redaction import redact_finding_flows
 from backend.integration.finding_calibration import calibrate_module_result
 from backend.integration.api_contract import (
     ContractError,
@@ -74,12 +77,14 @@ def analyze_detection_request(request: Any) -> dict[str, Any]:
             result = module.analyze(context)
             calibrate_module_result(module, result)
             attach_finding_provenance(module, result, context)
+            redact_finding_flows(result)  # after provenance (needs original rows); before serialization
             serialized = _serialize_module_result(result)
             results.append(serialized)
             findings = serialized.get("findings", [])
             if isinstance(findings, list):
                 finding_count += len(findings)
         except Exception as exc:  # reference boundary intentionally isolates detector failures
+            logging.getLogger("elevadr.analysis").warning("Detector module %s failed", module_id, exc_info=True)
             errors.append(
                 ContractError(
                     "module_execution_failed",
@@ -88,6 +93,8 @@ def analyze_detection_request(request: Any) -> dict[str, Any]:
                 )
             )
 
+    correlate_serialized_results(results)
+    finding_count = sum(len(r.get("findings", []) or []) for r in results if isinstance(r, Mapping))  # merges may drop duplicates
     completed = len(results)
     failed = len(errors)
     if failed == 0:

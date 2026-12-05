@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import struct
-from pathlib import Path
 
 from backend.adapters.detection_context_adapter import compile_detection_context_metadata
 from backend.integration.detector_runtime import ensure_detector_package

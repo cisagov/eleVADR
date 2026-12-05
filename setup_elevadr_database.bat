@@ -31,6 +31,15 @@ if errorlevel 1 (
 call check_elevadr_database.bat
 if errorlevel 1 exit /b 1
 
+echo Configuring the least-privilege application database user...
+python -m backend.auth.local_runtime provision-app-user
+set "PROVISION_RC=%ERRORLEVEL%"
+if "%PROVISION_RC%"=="3" (
+  echo NOTE: Install the platform Python dependencies, then run provision-app-user again.
+) else if not "%PROVISION_RC%"=="0" (
+  exit /b %PROVISION_RC%
+)
+
 echo.
 echo MongoDB is ready. Authentication is still disabled by default.
 echo Next: install platform Python dependencies, then run create_elevadr_user.bat.

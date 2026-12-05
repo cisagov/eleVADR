@@ -193,7 +193,9 @@ def _find_log(root: Path, name: str) -> Path | None:
         root / f"{name}.json",
         root / f"{name}.log.json",
     ]
-    return next((candidate for candidate in candidates if candidate.exists()), None)
+    # A symlink (for example planted by a compromised Zeek container in the shared output directory) would
+    # make the parser read an arbitrary host file into the report, so only regular files are accepted.
+    return next((candidate for candidate in candidates if candidate.is_file() and not candidate.is_symlink()), None)
 
 
 def _log_format(path: Path) -> str:

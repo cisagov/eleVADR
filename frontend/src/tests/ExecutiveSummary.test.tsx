@@ -58,7 +58,7 @@ describe("ExecutiveSummary", () => {
     render(<ExecutiveSummary report={report} />);
 
     expect(
-      screen.getByText("No High or Critical findings were reported."),
+      screen.getByText(/No High or Critical findings were reported\. This is not an\s+all-clear/),
     ).toBeInTheDocument();
   });
 });

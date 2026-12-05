@@ -177,9 +177,10 @@
       "modbus",
       "dnp3",
       "s7comm",
-      "enip"
+      "enip",
+      "cip"
     ],
-    "evidenceLimitations": "non-base/extension logs",
+    "evidenceLimitations": "non-base/extension logs. CIP service detail (writes, program/firmware services) comes from cip.log (ICSNPP-ENIP); enip.log alone carries session/registration metadata and usually lacks CIP service fields.",
     "implementationId": "engineering_workstation_control_burst",
     "logSourceTier": "Extension/non-base possible",
     "verificationNote": "Declared prerequisites; actual log availability must be checked per capture."
@@ -348,7 +349,7 @@
     "declaredLogs": [
       "dns"
     ],
-    "evidenceLimitations": "Log presence and field coverage must be verified at runtime. LLMNR and mDNS land in dns.log on stock Zeek; NBT-NS is not a DNS protocol and stock Zeek's DNS analyzer does not parse it, so NBT-NS detection here depends on a non-stock pipeline writing NBT-NS records into dns.log.",
+    "evidenceLimitations": "Log presence and field coverage must be verified at runtime. LLMNR, mDNS and NBT-NS (UDP/137) are all handled by Zeek's DNS analyzer and land in dns.log on stock Zeek. Responder attribution and corroboration still depend on the actual records. Stock Zeek writes NBT-NS replies without a query name or answers; the name is recovered from the matching query's transaction id and the responder is the endpoint that did not send the query. mDNS replies are attributed to their sender. Replies with no matching query are not attributed.",
     "implementationId": "llmnr_nbtns_mdns_poisoning_signals",
     "logSourceTier": "Base/verify fields",
     "verificationNote": "Declared prerequisites; actual log availability must be checked per capture."
@@ -480,9 +481,10 @@
       "modbus",
       "s7comm",
       "enip",
+      "cip",
       "dnp3"
     ],
-    "evidenceLimitations": "non-base/extension logs",
+    "evidenceLimitations": "non-base/extension logs. CIP service detail (writes, program/firmware services) comes from cip.log (ICSNPP-ENIP); enip.log alone carries session/registration metadata and usually lacks CIP service fields.",
     "implementationId": "plc_program_logic_firmware_update",
     "logSourceTier": "Extension/non-base possible",
     "verificationNote": "Declared prerequisites; actual log availability must be checked per capture."
@@ -663,7 +665,7 @@
   "tls_certificate_anomalies": {
     "capturePrerequisites": "Relevant capture traffic; applicable Detection Context and baseline where required",
     "declaredLogs": [],
-    "evidenceLimitations": "Log presence and field coverage must be verified at runtime.",
+    "evidenceLimitations": "Log presence and field coverage must be verified at runtime. Either TLS log is useful on its own, but each check needs specific inputs: expired and weak-RSA-key certificates need x509.log (reported without a serving host unless ssl.log is also present); unknown-CA and self-signed validation results need ssl.log; hostname mismatch needs both, joined by certificate id.",
     "implementationId": "tls_certificate_anomalies",
     "logSourceTier": "Base/verify fields",
     "verificationNote": "Declared prerequisites; actual log availability must be checked per capture."
@@ -742,7 +744,7 @@
   "weak_broken_tls_ssl": {
     "capturePrerequisites": "Relevant capture traffic; applicable Detection Context and baseline where required",
     "declaredLogs": [],
-    "evidenceLimitations": "Log presence and field coverage must be verified at runtime.",
+    "evidenceLimitations": "Log presence and field coverage must be verified at runtime. Either TLS log is useful on its own, but each check needs specific inputs: deprecated versions and weak ciphers need ssl.log; weak certificate signature algorithms need x509.log (attributed to sessions only when ssl.log is also present).",
     "implementationId": "weak_broken_tls_ssl",
     "logSourceTier": "Base/verify fields",
     "verificationNote": "Declared prerequisites; actual log availability must be checked per capture."

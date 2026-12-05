@@ -1,0 +1,35 @@
+{
+  "context": "22_outbound_ipv6_icmp_context.json",
+  "expected": {
+    "detectorModulesCompleted": 60,
+    "detectorModulesFailed": 0,
+    "findingCount": 10,
+    "modulesWithFindings": {
+      "cross_purdue_level_traffic": 1,
+      "deprecated_insecure_services_protocols": 1,
+      "http_user_agent_anomalies": 1,
+      "icmp_data_channel": 1,
+      "internet_exposed_ics": 1,
+      "ipv6_traffic_ot": 1,
+      "large_outbound_http_uploads": 1,
+      "ot_outbound_internet_any_protocol": 1,
+      "quic_ot_segments": 1,
+      "unusual_outbound_data_volume": 1
+    },
+    "zeekLogTypes": [
+      "conn",
+      "files",
+      "http",
+      "modbus",
+      "packet_filter"
+    ]
+  },
+  "id": "22_outbound_ipv6_icmp",
+  "known_gaps": [
+    "QUIC is an opaque UDP/443 flow, so only the port-heuristic path is covered, not Zeek's quic.log.",
+    "new_ot_conversation_pair and new_service_emergence_ot (covered by the old Dataset 03) are not exercised."
+  ],
+  "name": "Outbound/IPv6/ICMP replacement for frozen Dataset 03",
+  "pcap": "22_outbound_ipv6_icmp.pcap",
+  "provenance": "Expected values recorded from a real Zeek 9.0.0 run on the project owner's machine and reviewed by hand; not derived from the original Dataset 03."
+}

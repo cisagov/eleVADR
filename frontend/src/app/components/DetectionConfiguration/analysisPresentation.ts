@@ -61,7 +61,7 @@ const WORD_LABELS: Record<string, string> = {
 const SPECIAL_MODULE_LABELS: Record<string, string> = {
   deprecated_insecure_services_protocols:
     "Deprecated / Insecure Services & Protocols",
-  netbios_smbv1_exposure: "NetBIOS / SMBv1 Exposure",
+  netbios_smbv1_exposure: "NetBIOS Exposure",
   protocol_unexpected_high_risk_port: "Unexpected High-Risk Port",
   weird_protocol_violations: "Zeek Weird / Protocol Violations",
   control_system_enterprise_non_dmz:

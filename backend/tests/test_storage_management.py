@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from backend.auth.capture_store import MongoCaptureStore, StorageQuotaExceeded
 
 class Cursor(list):

@@ -25,15 +25,22 @@ def dummy_password_hash() -> str:
         _DUMMY_PASSWORD_HASH = _password_hasher().hash("elevadr-dummy-password-never-used-for-login")
     return _DUMMY_PASSWORD_HASH
 
+MAX_PASSWORD_CHARS = 1024
+
+
 def hash_password(password: str) -> str:
     """Hash a password using Argon2id."""
     if len(password) < 12:
         raise ValueError("New passwords must contain at least 12 characters")
+    if len(password) > MAX_PASSWORD_CHARS:
+        raise ValueError(f"Passwords must not exceed {MAX_PASSWORD_CHARS} characters")
     return _password_hasher().hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
     """Verify a password without leaking Argon2 exceptions to callers."""
+    if len(password) > MAX_PASSWORD_CHARS:
+        return False  # never feed Argon2 an oversized input
     try:
         from argon2.exceptions import InvalidHashError, VerifyMismatchError
         return bool(_password_hasher().verify(password_hash, password))
@@ -78,7 +85,7 @@ def decode_access_token(token: str, config: AuthConfig) -> AuthPrincipal:
         )
     except ImportError as exc:
         raise RuntimeError("PyJWT is required when eleVADR authentication is enabled") from exc
-    except Exception as exc:
+    except (jwt.PyJWTError, ValueError, TypeError) as exc:
         raise ValueError("Invalid or expired access token") from exc
     user_id = str(payload.get("sub", "")).strip()
     username = str(payload.get("username", "")).strip()

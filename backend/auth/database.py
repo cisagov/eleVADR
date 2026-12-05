@@ -9,6 +9,17 @@ from .config import AuthConfig
 from .models import AuthPrincipal
 
 
+def _object_id(value: str) -> Any | None:
+    """Return a BSON ObjectId, or None when the value is not a valid id."""
+    from bson import ObjectId
+    from bson.errors import InvalidId
+
+    try:
+        return ObjectId(value)
+    except (InvalidId, TypeError):
+        return None
+
+
 class UserStore(Protocol):
     def authenticate(self, username: str, password: str) -> AuthPrincipal | None: ...
     def principal_by_id(self, user_id: str) -> AuthPrincipal | None: ...
@@ -97,10 +108,8 @@ class MongoUserStore:
     def principal_by_id(self, user_id: str) -> AuthPrincipal | None:
         if self._users is None:
             raise RuntimeError("MongoUserStore is not connected")
-        try:
-            from bson import ObjectId
-            query_id: Any = ObjectId(user_id)
-        except Exception:
+        query_id = _object_id(user_id)
+        if query_id is None:
             return None
         record = self._users.find_one({"_id": query_id, "disabled": {"$ne": True}})
         if not record:
@@ -112,6 +121,11 @@ class MongoUserStore:
             raise RuntimeError("MongoUserStore is not connected")
         return [self._public_user(record) for record in self._users.find({}).sort("username_normalized", 1)]
 
+    def username_exists(self, username: str) -> bool:
+        if self._users is None:
+            raise RuntimeError("MongoUserStore is not connected")
+        return self._users.find_one({"username_normalized": username.strip().lower()}, {"_id": 1}) is not None
+
     def create_user(self, username: str, password: str, role: str, email: str = "") -> dict[str, object]:
         from .security import hash_password
         if self._users is None:
@@ -120,7 +134,7 @@ class MongoUserStore:
         email = email.strip()
         if not username or len(username) > 128:
             raise ValueError("Username must contain 1 to 128 characters")
-        if role not in {"admin", "analyst", "read_only"}:
+        if not isinstance(role, str) or role not in {"admin", "analyst", "read_only"}:
             raise ValueError("Invalid user role")
         now = datetime.now(UTC)
         document = {"username": username, "username_normalized": username.lower(), "password_hash": hash_password(password), "role": role, "disabled": False, "session_version": 0, "created": now, "updated": now}
@@ -139,14 +153,12 @@ class MongoUserStore:
     def update_user(self, user_id: str, *, role: str | None = None, disabled: bool | None = None) -> dict[str, object] | None:
         if self._users is None:
             raise RuntimeError("MongoUserStore is not connected")
-        try:
-            from bson import ObjectId
-            query_id: Any = ObjectId(user_id)
-        except Exception:
+        query_id = _object_id(user_id)
+        if query_id is None:
             return None
         changes: dict[str, object] = {"updated": datetime.now(UTC)}
         if role is not None:
-            if role not in {"admin", "analyst", "read_only"}: raise ValueError("Invalid user role")
+            if not isinstance(role, str) or role not in {"admin", "analyst", "read_only"}: raise ValueError("Invalid user role")
             changes["role"] = role
         if disabled is not None:
             changes["disabled"] = bool(disabled)
@@ -159,10 +171,8 @@ class MongoUserStore:
         from .security import hash_password, verify_password
         if self._users is None:
             raise RuntimeError("MongoUserStore is not connected")
-        try:
-            from bson import ObjectId
-            query_id: Any = ObjectId(user_id)
-        except Exception:
+        query_id = _object_id(user_id)
+        if query_id is None:
             return False
         record = self._users.find_one({"_id": query_id, "disabled": {"$ne": True}})
         if not record or not verify_password(current_password, str(record.get("password_hash", ""))): return False
@@ -172,10 +182,8 @@ class MongoUserStore:
     def revoke_sessions(self, user_id: str) -> None:
         if self._users is None:
             raise RuntimeError("MongoUserStore is not connected")
-        try:
-            from bson import ObjectId
-            query_id: Any = ObjectId(user_id)
-        except Exception:
+        query_id = _object_id(user_id)
+        if query_id is None:
             return
         self._users.update_one({"_id": query_id}, {"$inc": {"session_version": 1}, "$set": {"updated": datetime.now(UTC)}})
 

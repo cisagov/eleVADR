@@ -1407,6 +1407,41 @@ const EntityDrawer: React.FC<Props> = ({
                   onFilter={onFilter}
                 />
               </DrawerSection>
+              {(finding.eventGroupSize || 0) > 1 || finding.alsoReportedBy?.length ? (
+                <DrawerSection title="Related findings (same underlying event)">
+                  {finding.alsoReportedBy?.length ? (
+                    <EvidenceList
+                      items={finding.alsoReportedBy.map(
+                        (entry) =>
+                          `${entry.moduleId} also reported this server (“${entry.title}”); its evidence is merged into this finding.`,
+                      )}
+                    />
+                  ) : null}
+                  {(finding.eventGroupSize || 0) > 1 && finding.eventGroupKey ? (
+                    <ul className="drawer-list drawer-finding-list">
+                      {allFindings
+                        .filter(
+                          (item) =>
+                            item.eventGroupKey === finding.eventGroupKey &&
+                            item.id !== finding.id,
+                        )
+                        .map((item) => (
+                          <li key={item.id}>
+                            <strong>{item.title}</strong>
+                            <span>
+                              {" "}
+                              — {item.moduleId} · {item.severity}
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
+                  ) : null}
+                  <p className="drawer-policy-note">
+                    These findings share one underlying event across modules.
+                    Count and review them as one incident lead.
+                  </p>
+                </DrawerSection>
+              ) : null}
               {finding.provenanceEvidence?.length ? (
                 <DrawerSection title="Zeek provenance">
                   <EvidenceList items={finding.provenanceEvidence} />

@@ -12,14 +12,15 @@
       "macAddresses": [
         "02:00:00:00:00:10"
       ],
+      "observedCount": 9,
       "ports": [
         21,
         23,
         139,
         445,
         1433,
-        5900,
         1723,
+        5900,
         6667
       ],
       "purdueLevel": "Level 4",
@@ -28,12 +29,12 @@
       "segment": "Engineering Network",
       "services": [
         "ftp",
-        "telnet",
-        "smb",
+        "irc",
         "mssql",
-        "vnc",
         "pptp",
-        "irc"
+        "smb",
+        "telnet",
+        "vnc"
       ],
       "source": "imported"
     },
@@ -46,6 +47,7 @@
       "macAddresses": [
         "02:00:00:00:00:20"
       ],
+      "observedCount": 2,
       "ports": [
         21
       ],
@@ -67,6 +69,7 @@
       "macAddresses": [
         "02:00:00:00:00:20"
       ],
+      "observedCount": 1,
       "ports": [
         23
       ],
@@ -88,6 +91,7 @@
       "macAddresses": [
         "02:00:00:00:00:20"
       ],
+      "observedCount": 2,
       "ports": [
         139,
         445
@@ -111,6 +115,7 @@
       "macAddresses": [
         "02:00:00:00:00:40"
       ],
+      "observedCount": 8,
       "ports": [
         3389
       ],
@@ -132,6 +137,7 @@
       "macAddresses": [
         "02:00:00:00:00:20"
       ],
+      "observedCount": 1,
       "ports": [
         1433
       ],
@@ -153,6 +159,7 @@
       "macAddresses": [
         "02:00:00:00:00:20"
       ],
+      "observedCount": 1,
       "ports": [
         5900
       ],
@@ -174,6 +181,7 @@
       "macAddresses": [
         "02:00:00:00:00:20"
       ],
+      "observedCount": 1,
       "ports": [
         1723
       ],
@@ -195,6 +203,7 @@
       "macAddresses": [
         "02:00:00:00:00:20"
       ],
+      "observedCount": 1,
       "ports": [
         6667
       ],
@@ -206,6 +215,20 @@
         "irc"
       ],
       "source": "imported"
+    },
+    {
+      "assetType": "Observed host",
+      "confidence": "low",
+      "hostname": "",
+      "id": "6af09d9b-c46a-4b5a-a1c2-f409ca109b55",
+      "ip": "10.30.0.99",
+      "macAddresses": [],
+      "observedCount": 8,
+      "ports": [],
+      "reason": "Observed in Zeek network telemetry; role cannot be established from traffic alone.",
+      "role": "Unknown",
+      "services": [],
+      "source": "zeek"
     }
   ],
   "authorizedControlActions": [],
@@ -221,6 +244,7 @@
       "destinationIp": "10.40.0.10",
       "destinationPort": 21,
       "id": "p02-ftp",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "ftp",
       "source": "imported",
@@ -232,6 +256,7 @@
       "destinationIp": "10.40.0.11",
       "destinationPort": 23,
       "id": "p02-telnet",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "telnet",
       "source": "imported",
@@ -243,6 +268,7 @@
       "destinationIp": "10.40.0.12",
       "destinationPort": 445,
       "id": "p02-smb445",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "smb",
       "source": "imported",
@@ -254,6 +280,7 @@
       "destinationIp": "10.40.0.12",
       "destinationPort": 139,
       "id": "p02-nb139",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "netbios",
       "source": "imported",
@@ -265,6 +292,7 @@
       "destinationIp": "10.40.0.20",
       "destinationPort": 1433,
       "id": "p02-db",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "mssql",
       "source": "imported",
@@ -276,6 +304,7 @@
       "destinationIp": "10.40.0.21",
       "destinationPort": 5900,
       "id": "p02-vnc",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "vnc",
       "source": "imported",
@@ -287,6 +316,7 @@
       "destinationIp": "10.40.0.22",
       "destinationPort": 1723,
       "id": "p02-pptp",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "pptp",
       "source": "imported",
@@ -298,6 +328,7 @@
       "destinationIp": "10.40.0.23",
       "destinationPort": 6667,
       "id": "p02-irc",
+      "observedCount": 1,
       "protocol": "tcp",
       "service": "irc",
       "source": "imported",
@@ -309,6 +340,7 @@
       "destinationIp": "10.40.0.15",
       "destinationPort": 3389,
       "id": "p02-rdp-rogue",
+      "observedCount": 8,
       "protocol": "tcp",
       "service": "rdp",
       "source": "imported",
@@ -316,22 +348,28 @@
     }
   ],
   "description": "Companion Detection Context for 02_legacy_high_risk.pcap. Models a known engineering host and legacy OT-service hosts while intentionally omitting 10.30.0.99 so rogue/brute-force behavior remains detectable.",
-  "id": "regression-context-02-legacy-high-risk",
+  "id": "b7bfd45d-98c7-484f-9a3f-ca16b6fb83a7",
   "infrastructure": [],
   "modulePolicies": {},
   "name": "Regression 02 - Legacy High-Risk",
   "scan": {
+    "dhcpAssignmentsObserved": 0,
     "fileNames": [
-      "02_legacy_high_risk.pcap"
+      "conn.log",
+      "ftp.log",
+      "packet_filter.log"
     ],
-    "filesScanned": 0,
-    "logTypes": {},
-    "recordsParsed": 0,
+    "filesScanned": 2,
+    "ipv6AddressesObserved": 0,
+    "logTypes": {
+      "connections": 16,
+      "ftp": 1
+    },
+    "recordsParsed": 17,
+    "scannedAt": "2026-09-29T04:54:20.351Z",
     "selectedFileCount": 1,
-    "sourceLabel": "Companion context for 02_legacy_high_risk.pcap",
-    "warnings": [
-      "Synthetic regression companion profile; PCAP Context Discovery may add observed facts when loaded."
-    ]
+    "sourceLabel": "02_legacy_high_risk.pcap",
+    "warnings": []
   },
   "schemaVersion": 3,
   "segments": [
@@ -343,10 +381,16 @@
       "id": "seg-02-eng",
       "ipv6Allowed": false,
       "name": "Engineering Network",
+      "observedCount": 2,
+      "observedDhcp": false,
+      "observedOtProtocols": [],
+      "observedVlanIds": [],
       "purdueLevel": "Level 4",
       "reason": "Companion regression-test context.",
       "role": "it",
       "source": "imported",
+      "suggestedAddressing": "unknown",
+      "suggestedRole": "unknown",
       "vlanId": 30
     },
     {
@@ -357,26 +401,38 @@
       "id": "seg-02-legacy",
       "ipv6Allowed": false,
       "name": "Legacy OT Services",
+      "observedCount": 8,
+      "observedDhcp": false,
+      "observedOtProtocols": [],
+      "observedVlanIds": [],
       "purdueLevel": "Level 3",
       "reason": "Companion regression-test context.",
       "role": "ot",
       "source": "imported",
+      "suggestedAddressing": "unknown",
+      "suggestedRole": "unknown",
       "vlanId": 40
     }
   ],
   "selectedModules": [
+    "arp_ip_mac_identity_change",
+    "arp_l2_reconnaissance",
     "bacnet_discovery_anomalies",
     "beaconing_c2_communication",
     "brute_force_authentication",
     "cleartext_credentials",
     "codesys_runtime_exposure",
     "control_system_enterprise_non_dmz",
+    "controller_communication_jitter",
     "cross_purdue_level_traffic",
     "database_service_exposed",
     "deprecated_insecure_services_protocols",
     "deprecated_vpn_protocol",
+    "dns_source_drift",
     "dns_tunneling_exfiltration",
+    "encrypted_session_fingerprint_change",
     "engineering_tools_cleartext",
+    "engineering_workstation_control_burst",
     "enip_cip_write_session_abuses",
     "excessive_broadcast_multicast_ot",
     "file_extraction_sensitive_types",
@@ -390,7 +446,6 @@
     "ipv6_traffic_ot",
     "irc_traffic_detected",
     "ja3_fingerprint_outliers",
-    "kerberos_asrep_roastable_accounts",
     "large_outbound_http_uploads",
     "ldap_cleartext_anonymous_cross_segment",
     "llmnr_nbtns_mdns_poisoning_signals",
@@ -399,26 +454,34 @@
     "new_service_emergence_ot",
     "niagara_fox_detected",
     "ntp_internet_multi_dest_ot",
+    "ntp_source_drift",
     "ot_asset_gone_silent",
     "ot_external_dns_resolver",
     "ot_management_certificate_risk",
     "ot_outbound_internet_any_protocol",
     "ot_protocol_exposure",
+    "ot_protocol_role_reversal",
     "plc_program_logic_firmware_update",
+    "plc_rtu_peer_change",
+    "polling_cadence_disruption",
     "port_host_scanning",
     "protocol_unexpected_high_risk_port",
     "public_to_public_traffic",
     "quic_ot_segments",
     "rdp_nla_disabled",
+    "remote_access_session_anomaly",
     "remote_access_tool_exposure",
     "rogue_dhcp_static_ot",
     "s7comm_unauthorized_write_stop",
+    "service_disappearance_replacement",
     "smb_admin_share_access",
-    "smb_signing_disabled_ntlmv1",
     "snmp_write_ot_devices",
     "socks_open_proxy_behavior",
+    "tcp_reset_abort_surge",
     "tls_certificate_anomalies",
     "tls_sni_certificate_reuse",
+    "unexpected_dhcp_server",
+    "unexpected_multicast_behavior",
     "unknown_rogue_devices",
     "unusual_outbound_data_volume",
     "upnp_ssdp_igd_port_mapping",
@@ -426,5 +489,5 @@
     "weak_broken_tls_ssl",
     "weird_protocol_violations"
   ],
-  "updatedAt": "2026-09-29T04:30:00.000Z"
+  "updatedAt": "2026-09-29T04:54:37.143Z"
 }

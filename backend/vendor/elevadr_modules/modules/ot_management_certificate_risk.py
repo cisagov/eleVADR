@@ -30,8 +30,9 @@ class OtManagementCertificateRiskModule(AnalysisModule):
             "Identifies long-validity and self-issued TLS certificates presented by configured OT management endpoints."
         ),
         category="security_analysis",
-        required_logs=(),
-        required_any_logs=("ssl", "x509"),
+        # Certificate findings need a TLS session (ssl.log) joined to its certificate (x509.log).
+        required_logs=("ssl", "x509"),
+        required_any_logs=(),
         default_enabled=True,
     )
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import ipaddress
 import statistics
 from typing import Any
@@ -237,6 +237,12 @@ class OtAssetGoneSilentModule(AnalysisModule):
                 findings.append(_conversation_finding(key, series, all_by_conversation[key], last_seen, capture_end))
                 conversation_silence_findings += 1
 
+        # When both endpoints of a pair are OT assets each side is analysed as its own "host", so a
+        # single outage would be reported once per endpoint. Merge the mirrored findings.
+        findings, mirrored_merged = _merge_mirrored_findings(findings)
+        host_silence_findings = sum(1 for f in findings if f.title.startswith(HOST_TITLE_PREFIX))
+        conversation_silence_findings = len(findings) - host_silence_findings
+
         return ModuleResult(
             module_id=self.metadata.id,
             findings=findings,
@@ -255,6 +261,7 @@ class OtAssetGoneSilentModule(AnalysisModule):
                 "skipped_unclassified": skipped_unclassified,
                 "skipped_allowlisted": skipped_allowlisted,
                 "conversations_using_protocol_log_timing": protocol_log_conversations,
+                "mirrored_findings_merged": mirrored_merged,
             },
             evidence={
                 "inspected_logs": ["conn", *OT_PROTOCOL_LOGS] if protocol_log_conversations else ["conn"],
@@ -268,12 +275,82 @@ class OtAssetGoneSilentModule(AnalysisModule):
                     "Only conversations that demonstrate a sufficiently regular cadence during the baseline can become expected periodic communications.",
                     "The silence threshold is max(min_silence_seconds, learned median interval x silence_multiplier).",
                     "If every learned periodic conversation for an OT host is stale and the host itself has disappeared beyond the learned threshold, one host-level finding is emitted and redundant conversation findings are suppressed.",
+                    "When both endpoints of a pair are OT assets and both went silent, the two mirrored findings describe one outage and are merged into a single finding listing both hosts.",
                     "A passive capture can only prove absence from the sensor's observation point; sensor outage, capture filtering, topology changes, maintenance, or asymmetric routing can also make a healthy asset appear silent.",
                     "Falls back to per-message OT protocol-log timestamps (modbus/dnp3/s7comm/enip/cip) for a conversation when that log has more rows than conn.log for the same pair, since a persistent session logs as a single conn.log record regardless of how many polls occurred inside it.",
                 ],
             },
             warnings=[],
         )
+
+
+HOST_TITLE_PREFIX = "OT asset gone silent:"
+CONVERSATION_TITLE_PREFIX = "Expected OT periodic conversation ceased"
+
+
+def _merge_mirrored_findings(findings: list[Finding]) -> tuple[list[Finding], int]:
+    """Collapse the A->B / B->A pair of findings that describe one silent pair into one finding."""
+    host_index = {
+        f.metadata.get("ot_host"): i for i, f in enumerate(findings) if f.title.startswith(HOST_TITLE_PREFIX)
+    }
+    conv_index: dict[tuple[Any, ...], list[int]] = {}
+    for i, f in enumerate(findings):
+        if f.title.startswith(CONVERSATION_TITLE_PREFIX):
+            m = f.metadata
+            conv_index.setdefault(
+                (frozenset((m.get("ot_host"), m.get("peer"))), m.get("protocol"), m.get("destination_port"), m.get("service")), []
+            ).append(i)
+    consumed: set[int] = set()
+    merged = 0
+    result: list[Finding] = []
+    for i, f in enumerate(findings):
+        if i in consumed:
+            continue
+        m = f.metadata
+        if f.title.startswith(HOST_TITLE_PREFIX):
+            host, peers = m.get("ot_host"), m.get("peer_sample") or []
+            if len(peers) == 1 and peers[0] in host_index:
+                j = host_index[peers[0]]
+                other = findings[j]
+                if j != i and j not in consumed and (other.metadata.get("peer_sample") or []) == [host]:
+                    consumed.add(j)
+                    merged += 1
+                    result.append(_merged_host_pair(f, other))
+                    continue
+        elif f.title.startswith(CONVERSATION_TITLE_PREFIX):
+            key = (frozenset((m.get("ot_host"), m.get("peer"))), m.get("protocol"), m.get("destination_port"), m.get("service"))
+            twins = [j for j in conv_index.get(key, []) if j != i and j not in consumed and findings[j].metadata.get("ot_host") == m.get("peer")]
+            if twins:
+                consumed.add(twins[0])
+                merged += 1
+                f.metadata["mirrored_finding_merged"] = True
+                f.metadata["ot_hosts"] = sorted({str(m.get("ot_host")), str(m.get("peer"))})
+        result.append(f)
+    return result, merged
+
+
+def _merged_host_pair(first: Finding, second: Finding) -> Finding:
+    a, b = first.metadata["ot_host"], second.metadata["ot_host"]
+    metadata = dict(first.metadata)
+    metadata.update({
+        "ot_hosts": [a, b],
+        "mirrored_finding_merged": True,
+        "silence_seconds": max(first.metadata.get("silence_seconds", 0), second.metadata.get("silence_seconds", 0)),
+    })
+    unique: dict[str, tuple[Any, Any]] = {}
+    for ts, flow in zip(first.timestamps + second.timestamps, first.flows + second.flows):
+        unique.setdefault(f"{ts}|{sorted(flow.items(), key=lambda kv: str(kv[0])) if isinstance(flow, dict) else flow}", (ts, flow))
+    ordered = sorted(unique.values(), key=lambda item: str(item[0]))[-MAX_EVIDENCE_ROWS:]
+    return replace(
+        first,
+        title=f"OT assets gone silent: {a} \u2194 {b}",
+        summary=first.summary + f" Its only peer, {b}, is also an OT asset that stopped appearing; the mirrored finding for {b} was merged into this one.",
+        devices=[a, b],
+        connection_pairs=[{"source": a, "destination": b}],
+        flows=[flow for _, flow in ordered],
+        timestamps=[ts for ts, _ in ordered],
+        metadata=metadata,
+    )
 
 
 def _periodic_series(observations: list[_Observation], policy: dict[str, Any]) -> _PeriodicSeries | None:

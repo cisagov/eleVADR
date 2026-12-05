@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from .limits import SAVE_LOCK, ensure_room, limit_from_env
+
 ALLOWED_FIELDS = {"type", "subnet", "purdueLevel", "roleGroup", "service", "suspicious", "findingRelated", "minCount", "startAsset", "maxHops", "direction"}
 
 def validate_query(query):
@@ -43,9 +45,11 @@ class MongoTopologyQueryStore:
         query=validate_query(payload.get("query"))
         query_id=payload.get("id") or str(uuid4())
         if not isinstance(query_id,str) or len(query_id)>100 or not query_id or any(ch in query_id for ch in ("/", "\\", "$", ".", "\x00")): raise ValueError("Invalid query id")
-        now=datetime.now(UTC)
-        data={"id":query_id,"name":name.strip(),"query":query,"updatedAt":now.isoformat()}
-        self.collection.update_one({"owner_id":owner_id,"query_id":query_id},{"$set":{"data":data,"updated_at":now}},upsert=True)
+        with SAVE_LOCK:
+            ensure_room(self.collection,{"owner_id":owner_id},{"owner_id":owner_id,"query_id":query_id},limit=limit_from_env("ELEVADR_MAX_TOPOLOGY_QUERIES",100),label="topology queries")
+            now=datetime.now(UTC)
+            data={"id":query_id,"name":name.strip(),"query":query,"updatedAt":now.isoformat()}
+            self.collection.update_one({"owner_id":owner_id,"query_id":query_id},{"$set":{"data":data,"updated_at":now}},upsert=True)
         return data
     def delete(self, owner_id, query_id):
         return self.collection.delete_one({"owner_id":owner_id,"query_id":query_id}).deleted_count == 1

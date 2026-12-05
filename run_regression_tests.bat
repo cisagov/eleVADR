@@ -26,8 +26,9 @@ python -m pytest backend\tests
 if errorlevel 1 goto :fail
 
 echo.
-echo [3/26] Live PCAP regression pack ^(legacy 60-detector baseline^)
-python -m backend.regression.runner --mode live
+echo [3/26] Legacy 60-detector manifests vs saved reference reports ^(no Zeek^)
+echo Datasets 01-03 originals are unrecoverable. Live Zeek coverage moved to Datasets 21-23 below.
+python -m backend.regression.runner --mode fixture
 if errorlevel 1 goto :fail
 
 echo.
@@ -122,6 +123,12 @@ if errorlevel 1 goto :fail
 echo.
 echo [22/26] Dataset 19 four-hour site-like OT false-positive tripwire
 python -m backend.regression.dataset19_runner
+if errorlevel 1 goto :fail
+python -m backend.regression.dataset21_runner
+if errorlevel 1 goto :fail
+python -m backend.regression.dataset22_runner
+if errorlevel 1 goto :fail
+python -m backend.regression.dataset23_runner
 if errorlevel 1 goto :fail
 
 echo.

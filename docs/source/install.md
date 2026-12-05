@@ -111,11 +111,11 @@ frontend. Check them for startup errors.
 | Backend | `http://127.0.0.1:8765/` |
 
 Open the frontend and sign in with the administrator account you
-created. To check the backend, including the Zeek runtime and
-detector status:
+created. To check the backend:
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8765/health
+Invoke-RestMethod http://127.0.0.1:8765/health     # status only without a sign-in token
+python -m backend.runtime.zeek_runtime describe    # the Zeek runtime that will be used
 ```
 
 ### 5. Validate the installation (optional) ###
@@ -182,9 +182,9 @@ folder. To carry over users, reports, and retained PCAPs:
 
 Backups exclude the JWT and MongoDB secrets, so the new installation
 keeps its own. Sessions from the old installation are not carried
-over, and users sign in again. Protect backup archives as sensitive
-data, and see the [Operator Guide](operator-guide.md) for encrypted
-backups.
+over, and users sign in again. Backups are encrypted by default and need
+`ELEVADR_BACKUP_PASSPHRASE` to be set (the same value is needed to
+restore); see the [Operator Guide](operator-guide.md).
 
 ---
 

@@ -5,6 +5,7 @@ import { DETECTION_MODULE_DETAILS } from "../DetectionConfiguration/moduleDetail
 import { DETECTION_MODULE_REFERENCES } from "../DetectionConfiguration/moduleReferences";
 import type { DetectionModuleDetail } from "../DetectionConfiguration/moduleDetails";
 import { standardizedModuleHelp } from "../DetectionConfiguration/moduleHelp";
+import { moduleValue } from "../DetectionConfiguration/moduleValueRatings";
 import {
   loadActiveProfile,
   moduleReadiness,
@@ -238,6 +239,12 @@ const DetectionModuleSelector: React.FC<Props> = ({
               active Context contains the site-specific details each module
               uses.
             </p>
+            <p className="module-selector-hint">
+              Enable any module you are even remotely concerned about. A module
+              for something your network does not use will simply report no
+              relevant traffic. Judge every result against what you expect to
+              see, and treat anything unexpected as a prompt to investigate.
+            </p>
           </div>
           <button
             type="button"
@@ -452,6 +459,30 @@ const DetectionModuleSelector: React.FC<Props> = ({
                       <h4>Purpose</h4>
                       <p>{detailModule.relevance}</p>
                     </section>
+
+                    {moduleValue(detailModule.id) && (
+                      <section
+                        className="module-detail-section"
+                        aria-label="Value rating"
+                      >
+                        <h4>Value rating</h4>
+                        <p>
+                          <span
+                            className={`module-value-badge module-value-${moduleValue(
+                              detailModule.id,
+                            )!.rating.split(" ")[0].toLowerCase()}`}
+                          >
+                            {moduleValue(detailModule.id)!.rating}
+                          </span>{" "}
+                          {moduleValue(detailModule.id)!.note}
+                        </p>
+                        <p className="module-help-audit-note">
+                          Engineering judgment about the defensible outcome this
+                          module's evidence can support (assessed 2026-12-02);
+                          not measured field performance or coverage.
+                        </p>
+                      </section>
+                    )}
 
                     <section className="module-detail-section">
                       <h4>Inputs</h4>

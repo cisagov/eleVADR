@@ -1,0 +1,11 @@
+# Ruff lint configuration (run via pre-commit; see .pre-commit-config.yaml).
+# Deliberately narrow: syntax errors, undefined names, and unused/duplicate
+# imports and definitions. Widen the rule set gradually, not all at once.
+target-version = "py312"
+extend-exclude = ["backend/vendor", "frontend", "docs", "storage"]
+
+[lint]
+select = ["E9", "F401", "F811", "F63", "F7", "F82"]
+
+[lint.per-file-ignores]
+"__init__.py" = ["F401"]

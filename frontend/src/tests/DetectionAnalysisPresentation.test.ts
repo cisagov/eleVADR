@@ -13,7 +13,7 @@ describe("analysis result presentation", () => {
       "Unexpected High-Risk Port",
     );
     expect(formatModuleTitle("netbios_smbv1_exposure")).toBe(
-      "NetBIOS / SMBv1 Exposure",
+      "NetBIOS Exposure",
     );
     expect(formatModuleTitle("ot_external_dns_resolver")).toBe(
       "External DNS Resolver Used by OT",

@@ -23,7 +23,7 @@ class _Segment:
 class NetbiosSmbv1ExposureModule(AnalysisModule):
     metadata = ModuleMetadata(
         id="netbios_smbv1_exposure",
-        name="NetBIOS / SMBv1 Exposure",
+        name="NetBIOS Exposure",
         description=(
             "Identifies NetBIOS traffic on ports 137-139 crossing configured network-segment boundaries "
             "or involving public Internet addresses."

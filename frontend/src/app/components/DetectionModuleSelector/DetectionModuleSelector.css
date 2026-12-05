@@ -732,3 +732,22 @@
   display: block;
   margin-top: 3px;
 }
+
+.module-value-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+}
+.module-value-high { color: #1e6b3a; background: #e8f4ec; }
+.module-value-conditional { color: #1a4f8c; background: #e8f0fa; }
+.module-value-triage { color: #8a5a00; background: #fdf3e3; }
+.module-value-unavailable { color: #8c1a1a; background: #fde8e8; }
+
+.module-selector-hint {
+  margin-top: 6px;
+  color: #34506a;
+  font-weight: 600;
+}

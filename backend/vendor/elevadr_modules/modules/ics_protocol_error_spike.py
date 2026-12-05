@@ -86,7 +86,7 @@ class IcsProtocolErrorSpikeModule(AnalysisModule):
                     "The detector is rate-based: isolated exceptions are not sufficient for a finding.",
                     "Error ratios are evaluated in fixed analysis windows and compared with both an absolute threshold and, when sufficient baseline data exists, the learned baseline error ratio.",
                     "Modbus uses explicit exception evidence (exception fields/codes or exception responses); generic Modbus traffic is not treated as erroneous.",
-                    "DNP3 requires explicit error/trouble IIN evidence; ordinary class/event IIN bits are not automatically errors.",
+                    "DNP3 requires explicit error/trouble IIN evidence; ordinary class/event IIN bits are not automatically errors. Stock Zeek dnp3.log carries IIN as a numeric 16-bit bitmask, which is decoded here (IIN1 high byte, IIN2 low byte); textual IIN fields from enriched logs are matched by name.",
                     "CIP/EtherNet/IP general status 0 is success; non-zero general status is treated as an error response. General-status detail is read from cip.log when ICSNPP-ENIP is loaded, falling back to enip.log alone when it is not.",
                     "S7 uses explicit error class/code or non-success return evidence; generic S7 responses are not assumed to be errors.",
                     "Passive captures can miss responses because of asymmetric routing or packet loss, so absence or apparent concentration of errors should be interpreted in capture context.",
@@ -165,7 +165,15 @@ def _classify_error(protocol: str, row: dict[str, Any]) -> tuple[bool, str | Non
         if _truthy(explicit):
             return True, _text(explicit) or "iin_error"
         for key in ("iin", "iin_bits", "iin_flags", "internal_indications", "response_iin"):
-            text = _norm(row.get(key))
+            raw = row.get(key)
+            numeric_iin = _as_int(raw) if not isinstance(raw, str) or _looks_numeric(raw) else None
+            if numeric_iin is not None:
+                # Stock Zeek dnp3.log writes `iin` as a 16-bit count (IIN1 << 8 | IIN2).
+                detail = _decode_iin_errors(numeric_iin)
+                if detail:
+                    return True, detail
+                continue
+            text = _norm(raw)
             if not text:
                 continue
             # Deliberately exclude ordinary class/event indicators and restart-only state.
@@ -182,6 +190,35 @@ def _classify_error(protocol: str, row: dict[str, Any]) -> tuple[bool, str | Non
         return False, None
 
     return False, None
+
+
+# Stock Zeek dnp3.log `iin` is a uint16 with IIN1 in the high byte and IIN2 in the low byte.
+# Only error/trouble indications count; class-event, need-time, broadcast and restart bits do not.
+_IIN_ERROR_BITS = (
+    (0x4000, "device trouble"),
+    (0x2000, "local control"),
+    (0x0020, "configuration corrupt"),
+    (0x0010, "already executing"),
+    (0x0008, "event buffer overflow"),
+    (0x0004, "parameter error"),
+    (0x0002, "object unknown"),
+    (0x0001, "function not supported"),
+)
+
+
+def _looks_numeric(value: str) -> bool:
+    text = value.strip().lower()
+    if text.startswith("0x"):
+        text = text[2:]
+        return bool(text) and all(c in "0123456789abcdef" for c in text)
+    return text.replace(".", "", 1).isdigit()
+
+
+def _decode_iin_errors(iin: int) -> str | None:
+    if iin < 0 or iin > 0xFFFF:
+        return None
+    names = [name for mask, name in _IIN_ERROR_BITS if iin & mask]
+    return f"iin=0x{iin:04x} ({', '.join(names)})" if names else None
 
 
 def _detect(events: list[_Event], policy: dict[str, Any]) -> tuple[list[Finding], int]:

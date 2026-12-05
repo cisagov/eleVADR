@@ -24,6 +24,8 @@ import UploadForm from "./components/UploadForm/UploadForm";
 import SecurityOverview from "./components/SecurityOverview/SecurityOverview";
 import ReportSearch from "./components/ReportSearch/ReportSearch";
 import InvestigationBar from "./components/InvestigationBar/InvestigationBar";
+import ReviewRequiredPanel from "./components/ReviewRequiredPanel/ReviewRequiredPanel";
+import DetectorCoveragePanel from "./components/DetectorCoveragePanel/DetectorCoveragePanel";
 import FindingsPanel, {
   deriveFindings,
 } from "./components/FindingsPanel/FindingsPanel";
@@ -216,7 +218,7 @@ const REPORT_SECTION_META: Record<
   overview: {
     label: "Summary",
     description:
-      "High-level security posture, analysis context, and overall report highlights.",
+      "What this capture showed, with prompts to review it against what you expect on your network.",
     icon: "overview",
   },
   findings: {
@@ -2465,6 +2467,11 @@ function App() {
                         </div>
                       </div>
                     )}
+                    <ReviewRequiredPanel
+                      report={report}
+                      filters={filters}
+                      onFilter={applyFilter}
+                    />
                     <SecurityOverview
                       report={report}
                       onFilter={applyFilter}
@@ -2514,6 +2521,7 @@ function App() {
                         onClearFilters={() => setFilters([])}
                       />
                     )}
+                    <DetectorCoveragePanel report={report} />
                   </section>
                 )}
 

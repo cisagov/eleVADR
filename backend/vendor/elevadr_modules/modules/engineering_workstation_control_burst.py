@@ -27,7 +27,7 @@ class EngineeringWorkstationControlBurstModule(AnalysisModule):
         description="Detects bursts of control-write/programming operations from authoritative engineering workstations, including bursts on otherwise authorized paths.",
         category="security_analysis",
         required_logs=(),
-        required_any_logs=("modbus", "dnp3", "s7comm", "enip"),
+        required_any_logs=("modbus", "dnp3", "s7comm", "enip", "cip"),
     )
 
     def analyze(self, context: AnalysisContext) -> ModuleResult:
@@ -37,8 +37,11 @@ class EngineeringWorkstationControlBurstModule(AnalysisModule):
         engineering_hosts = set(_engineering_hosts(context.metadata)) | {str(x) for x in policy.get("engineering_hosts", [])}
         authorized_paths = [item for item in policy.get("authorized_paths", []) if isinstance(item, dict)]
         events: list[dict[str, Any]] = []
-        for protocol in ("modbus", "dnp3", "s7comm", "enip"):
-            for row in context.log(protocol):
+        # cip.log (ICSNPP-ENIP) holds the CIP service detail; evaluate it as "enip".
+        for protocol, log_name in (("modbus", "modbus"), ("dnp3", "dnp3"), ("s7comm", "s7comm"), ("enip", "enip"), ("enip", "cip")):
+            for row in context.log(log_name):
+                if log_name == "cip" and str(row.get("is_orig", "")).strip().lower() in {"f", "false", "0"}:
+                    continue  # response row, not a request
                 event = _write_event(protocol, row)
                 if event and event["source_ip"] in engineering_hosts and event["timestamp"] is not None:
                     event["authorized"] = _authorized(event, authorized_paths)
@@ -89,12 +92,13 @@ class EngineeringWorkstationControlBurstModule(AnalysisModule):
             findings,
             {"engineering_hosts": len(engineering_hosts), "write_events_evaluated": len(events), "findings": len(findings)},
             {
-                "inspected_logs": [name for name in ("modbus", "dnp3", "s7comm", "enip") if context.log(name)],
+                "inspected_logs": [name for name in ("modbus", "dnp3", "s7comm", "enip", "cip") if context.log(name)],
                 "engineering_hosts": sorted(engineering_hosts),
                 "notes": [
                     "Engineering-workstation identity comes from authoritative asset inventory or explicit detector policy.",
                     "Explicit control authorization is reported as context but does not suppress anomalous burst behavior.",
                     "Observed control traffic never creates authorization.",
+                    "EtherNet/IP write detection needs CIP service detail from cip.log (ICSNPP-ENIP); enip.log alone carries session metadata and usually cannot show a CIP write.",
                 ],
             },
             [],
@@ -119,7 +123,7 @@ def _write_event(protocol: str, row: dict[str, Any]) -> dict[str, Any] | None:
     if not source or not destination: return None
     raw_function = _first(row, "function_code", "func", "fc", "cip_service", "service_code", "function")
     code = _as_int(raw_function)
-    text = " ".join(str(_first(row, key) or "") for key in ("function_name", "func", "operation", "command", "service_name", "function", "activity")).lower()
+    text = " ".join(str(_first(row, key) or "") for key in ("function_name", "func", "operation", "command", "service_name", "cip_service", "function", "activity")).lower()
     if protocol == "modbus" and code is None:
         normalized_func = str(raw_function or "").strip().lower().replace("-", "_").replace(" ", "_")
         code = MODBUS_FUNCTION_CODES.get(normalized_func)

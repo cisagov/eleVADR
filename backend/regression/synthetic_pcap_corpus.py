@@ -15,6 +15,9 @@ from backend.regression.dataset15_fixture_builder import build_fixture as build_
 from backend.regression.dataset16_fixture_builder import build_fixture as build_dataset16
 from backend.regression.dataset17_fixture_builder import build_fixture as build_dataset17
 from backend.regression.dataset19_fixture_builder import build_fixture as build_dataset19
+from backend.regression.dataset21_fixture_builder import build_fixture as build_dataset21
+from backend.regression.dataset22_fixture_builder import build_fixture as build_dataset22
+from backend.regression.dataset23_fixture_builder import build_fixture as build_dataset23
 from backend.regression.frozen_policy import ENV_VAR, allow_missing_frozen
 
 ROOT = Path(__file__).resolve().parent
@@ -34,28 +37,31 @@ class CorpusEntry:
 
 CORPUS: tuple[CorpusEntry, ...] = (
     CorpusEntry(
-        1,
-        "Mixed OT baseline",
-        "01_mixed_ot_baseline.pcap",
+        23,
+        "Mixed OT baseline (replaces frozen Dataset 01)",
+        "23_mixed_ot_baseline.pcap",
         "01_mixed_ot_baseline_context.json",
-        "c190af79a619c28affa68b0f6b65127a8aaf525090906180491e175f16291e47",
-        "Legacy mixed-OT baseline and trusted-infrastructure semantics.",
+        "e1e842671aaa5dffcf3ad51e89d8c699ced73524b1d740bc9a9cf28d221a3f19",
+        "Ordinary DNS, NTP, Modbus and HTTP traffic; false-positive baseline.",
+        build_dataset23,
     ),
     CorpusEntry(
-        2,
-        "Legacy high-risk",
-        "02_legacy_high_risk.pcap",
+        21,
+        "Legacy services (replaces frozen Dataset 02)",
+        "21_legacy_services.pcap",
         "02_legacy_high_risk_context.json",
-        "1635f067ef12173c19a13ce1c2b5cf47733ec397febee4323c4fadd88d1fb5aa",
-        "Legacy high-risk and rogue-inventory behavior.",
+        "1b54b15acb6b79036774422cd7ae8296373df6ba97a8377b68099e089bd43f70",
+        "Cleartext credentials, HTTP auth failures, legacy services, and rogue inventory.",
+        build_dataset21,
     ),
     CorpusEntry(
-        3,
-        "Outbound IPv6/QUIC/ICMP",
-        "03_outbound_ipv6_quic_icmp.pcap",
-        "03_outbound_ipv6_quic_icmp_context.json",
-        "491567cd67da29e0c18f1bc4ae7987cc06caa482a2c8b01d88616db1cbe1b8be",
-        "Outbound volume, HTTP upload, ICMP timing, IPv6, QUIC, and service drift.",
+        22,
+        "Outbound/IPv6/ICMP (replaces frozen Dataset 03)",
+        "22_outbound_ipv6_icmp.pcap",
+        "22_outbound_ipv6_icmp_context.json",
+        "9a54293817bcc3ab820eea5d573f8793e22a5493276a7b808f1b6554a18778ed",
+        "Outbound HTTP upload and volume, periodic ICMP, IPv6 in IPv4-only OT, and UDP/443 from OT.",
+        build_dataset22,
     ),
     CorpusEntry(
         15,

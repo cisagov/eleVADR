@@ -19,7 +19,8 @@ TLS_TRUE_FIELDS = (
     "starttls",
     "start_tls",
 )
-BIND_OPERATION_FIELDS = ("operation", "op", "message_type", "request_type", "action")
+# "opcode" is the field stock Zeek (>= 9.0) writes to ldap.log for the LDAP operation.
+BIND_OPERATION_FIELDS = ("operation", "op", "opcode", "message_type", "request_type", "action")
 AUTH_METHOD_FIELDS = ("auth_method", "authentication", "auth_type", "mechanism", "bind_method", "sasl_mechanism")
 IDENTITY_FIELDS = ("bind_dn", "dn", "username", "user", "principal", "account", "identity")
 ANONYMOUS_FIELDS = ("anonymous", "anonymous_bind", "is_anonymous")
@@ -316,9 +317,23 @@ def _normalize_event(
     operation = _first_text(row, *BIND_OPERATION_FIELDS)
     is_bind = log_name == "ldap_bind" or (operation and "bind" in operation.lower())
     auth_method = _first_text(row, *AUTH_METHOD_FIELDS)
+    if not auth_method and operation and operation.lower().startswith("bind "):
+        # Stock Zeek (>= 9.0) encodes the bind mechanism in ldap.log opcode:
+        # "bind simple", "bind SASL", "sicily_negotiate", ...
+        auth_method = operation[5:].strip()
     simple_bind = bool(auth_method and "simple" in auth_method.lower())
     identity = _first_text(row, *IDENTITY_FIELDS)
     anonymous = _anonymous_state(row, is_bind, auth_method, identity)
+    if (
+        not anonymous
+        and simple_bind
+        and not identity
+        and "object" in row
+        and _text(row.get("object")) in {"", "-", "(empty)"}
+    ):
+        # Zeek ldap.log "object" is the bind DN; a simple bind with an empty DN is anonymous.
+        # (Not applied to SASL binds, which legitimately carry an empty DN.)
+        anonymous = True
 
     return {
         "log_name": log_name,

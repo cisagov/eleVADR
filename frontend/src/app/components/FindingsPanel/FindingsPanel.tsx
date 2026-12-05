@@ -26,6 +26,11 @@ export interface DerivedFinding {
   contextEvidence?: string[];
   suppressionGuidance?: string[];
   tags?: string[];
+  /** Shared by findings that describe the same underlying event (cross-module correlation). */
+  eventGroupKey?: string;
+  eventGroupSize?: number;
+  eventGroupModules?: string[];
+  alsoReportedBy?: Array<{ moduleId: string; title: string }>;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -304,6 +309,54 @@ function remediationFor(
   return `Validate whether ${service || "the service"} is operationally required. Disable unused exposure, restrict access to authorized peers, and prefer authenticated/encrypted alternatives where supported.`;
 }
 
+function eventGroupFields(
+  item: UnknownRecord,
+): Pick<
+  DerivedFinding,
+  "eventGroupKey" | "eventGroupSize" | "eventGroupModules" | "alsoReportedBy"
+> {
+  const metadata = record(item.metadata);
+  const key = metadata?.event_group_key;
+  const merged = Array.isArray(metadata?.also_reported_by)
+    ? (metadata!.also_reported_by as unknown[])
+        .map((entry) => record(entry))
+        .filter((entry): entry is UnknownRecord => Boolean(entry))
+        .map((entry) => ({
+          moduleId: String(entry.module_id || ""),
+          title: String(entry.title || ""),
+        }))
+    : [];
+  return {
+    eventGroupKey: typeof key === "string" && key ? key : undefined,
+    eventGroupSize: Number(metadata?.event_group_size) || undefined,
+    eventGroupModules: textList(metadata?.event_group_modules),
+    alsoReportedBy: merged.length ? merged : undefined,
+  };
+}
+
+/** One row per underlying event: keeps the first (highest-priority) finding of each group. */
+export function groupRelatedFindings(
+  findings: DerivedFinding[],
+): { rows: DerivedFinding[]; hidden: Map<string, number> } {
+  const seen = new Set<string>();
+  const hidden = new Map<string, number>();
+  const rows: DerivedFinding[] = [];
+  for (const finding of findings) {
+    const key = finding.eventGroupKey;
+    if (!key) {
+      rows.push(finding);
+      continue;
+    }
+    if (seen.has(key)) {
+      hidden.set(key, (hidden.get(key) || 0) + 1);
+      continue;
+    }
+    seen.add(key);
+    rows.push(finding);
+  }
+  return { rows, hidden };
+}
+
 export function deriveFindings(report: ElevadrReport): DerivedFinding[] {
   const findings: DerivedFinding[] = [];
   const detectorFindings = report.arch_insights?.detector_findings;
@@ -378,6 +431,7 @@ export function deriveFindings(report: ElevadrReport): DerivedFinding[] {
         contextEvidence: contextEvidenceForFinding(report, item, devices),
         suppressionGuidance: policyGuidance(moduleId),
         tags: textList(item.tags),
+        ...eventGroupFields(item),
       });
     });
   }
@@ -543,6 +597,7 @@ const FindingsPanel: React.FC<Props> = ({
   const [query, setQuery] = useState("");
   const [severity, setSeverity] = useState("all");
   const [sort, setSort] = useState<"priority" | "count" | "title">("priority");
+  const [groupRelated, setGroupRelated] = useState(false);
   const findings = useMemo(() => deriveFindings(report), [report]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -620,6 +675,19 @@ const FindingsPanel: React.FC<Props> = ({
     [findings],
   );
 
+  const hasRelated = useMemo(
+    () => findings.some((finding) => (finding.eventGroupSize || 0) > 1),
+    [findings],
+  );
+  const grouping = useMemo(
+    () =>
+      groupRelated
+        ? groupRelatedFindings(filtered)
+        : { rows: filtered, hidden: new Map<string, number>() },
+    [filtered, groupRelated],
+  );
+  const shown = grouping.rows;
+
   return (
     <Panel id="prioritized-evidence" title="Prioritized Evidence">
       <section
@@ -683,6 +751,16 @@ const FindingsPanel: React.FC<Props> = ({
               <option value="title">Finding name</option>
             </select>
           </label>
+          {hasRelated && (
+            <label className="findings-group-toggle">
+              <input
+                type="checkbox"
+                checked={groupRelated}
+                onChange={(event) => setGroupRelated(event.target.checked)}
+              />
+              <span>Group related findings (one row per underlying event)</span>
+            </label>
+          )}
           <button
             type="button"
             className="findings-export"
@@ -708,7 +786,7 @@ const FindingsPanel: React.FC<Props> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.slice(0, limit).map((finding) => (
+                  {shown.slice(0, limit).map((finding) => (
                     <tr
                       key={finding.id}
                       className="clickable-row"
@@ -735,6 +813,31 @@ const FindingsPanel: React.FC<Props> = ({
                         <div className="finding-title">
                           {finding.title}
                           <small>{finding.summary}</small>
+                          {(finding.eventGroupSize || 0) > 1 && (
+                            <small
+                              className="related-badge"
+                              title={`Same underlying event as ${(finding.eventGroupSize || 1) - 1} other finding(s), reported by: ${(finding.eventGroupModules || []).join(", ")}`}
+                            >
+                              Related: {finding.eventGroupSize} findings across{" "}
+                              {(finding.eventGroupModules || []).length} module
+                              {(finding.eventGroupModules || []).length === 1
+                                ? ""
+                                : "s"}
+                              {groupRelated &&
+                                finding.eventGroupKey &&
+                                grouping.hidden.get(finding.eventGroupKey)
+                                ? ` · +${grouping.hidden.get(finding.eventGroupKey)} hidden`
+                                : ""}
+                            </small>
+                          )}
+                          {finding.alsoReportedBy?.length ? (
+                            <small className="related-badge">
+                              Also detected by{" "}
+                              {finding.alsoReportedBy
+                                .map((entry) => entry.moduleId)
+                                .join(", ")}
+                            </small>
+                          ) : null}
                         </div>
                       </td>
                       <td>
@@ -801,10 +904,13 @@ const FindingsPanel: React.FC<Props> = ({
             </div>
             <div className="findings-footer">
               <span>
-                Showing {Math.min(limit, filtered.length)} of {filtered.length}{" "}
-                matching findings
+                Showing {Math.min(limit, shown.length)} of {shown.length}{" "}
+                matching {groupRelated ? "incident leads" : "findings"}
+                {groupRelated && shown.length !== filtered.length
+                  ? ` (${filtered.length} findings)`
+                  : ""}
               </span>
-              {filtered.length > limit && (
+              {shown.length > limit && (
                 <button
                   type="button"
                   className="show-more-findings"

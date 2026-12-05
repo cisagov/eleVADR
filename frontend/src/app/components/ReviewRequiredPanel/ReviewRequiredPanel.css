@@ -1,0 +1,49 @@
+.review-required {
+  margin-bottom: 18px;
+  padding: 18px 22px;
+  border: 1px solid #c9d8e4;
+  border-left: 5px solid #2d5b85;
+  border-radius: 12px;
+  background: #f7fafc;
+}
+.review-required h3 {
+  margin: 0 0 8px;
+  color: #173c59;
+  font-size: var(--text-md);
+}
+.review-required h4 {
+  margin: 14px 0 6px;
+  color: #173c59;
+  font-size: var(--text-sm, 0.95rem);
+}
+.review-required-lead {
+  margin: 0;
+  color: #34506a;
+}
+.review-required-note {
+  margin: 6px 0 0;
+  color: #34506a;
+  font-weight: 600;
+}
+.review-required-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+}
+.review-required-table th,
+.review-required-table td {
+  padding: 6px 10px;
+  border: 1px solid #d8e4ec;
+  text-align: left;
+}
+.review-required-table th {
+  background: #eef3f7;
+  color: #173c59;
+}
+.review-required ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+.review-required li {
+  margin-bottom: 4px;
+}

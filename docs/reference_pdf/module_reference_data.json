@@ -1,0 +1,1453 @@
+[
+ {
+  "num": 1,
+  "title": "ARP / IP-MAC Identity Change",
+  "id": "arp_ip_mac_identity_change",
+  "plain": [
+   "Inputs: arp.log.",
+   "Detection: Detects ARP observations where an authoritative asset IP is claimed by an unexpected MAC address, or where one IP rapidly appears behind multiple MAC addresses."
+  ],
+  "boxes": [
+   "ARP visibility depends on capture placement. The bundled eleVADR PCAP runtime ships an ARP logging script; externally supplied Zeek logs may lack arp.log.",
+   "Non-default Zeek requirement: arp.log — Custom script required: No stock arp.log. Requires a custom ARP-logging script, and the sensor must sit on the Layer-2 broadcast segment to see the traffic at all."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "An observed mapping changed or conflicts with inventory. Needs on-segment ARP, current bindings, and allowance for failover or hardware replacement."
+ },
+ {
+  "num": 2,
+  "title": "ARP / L2 Reconnaissance",
+  "id": "arp_l2_reconnaissance",
+  "plain": [
+   "Inputs: arp.log.",
+   "Detection: Detects hosts rapidly probing many distinct IPv4 targets with ARP requests."
+  ],
+  "boxes": [
+   "ARP visibility depends on capture placement. The bundled eleVADR PCAP runtime ships an ARP logging script; externally supplied Zeek logs may lack arp.log.",
+   "Non-default Zeek requirement: arp.log — Custom script required: No stock arp.log. Requires a custom ARP-logging script, and the sensor must sit on the Layer-2 broadcast segment to see the traffic at all."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "One device queried many Layer 2 targets. Correlate with inventory tools and normal discovery."
+ },
+ {
+  "num": 3,
+  "title": "BACnet Who-Is/I-Am Flood or External Discovery",
+  "id": "bacnet_discovery_anomalies",
+  "plain": [
+   "Inputs: bacnet.log; also used when present: bacnet_discovery.log.",
+   "Detection: Detects abnormal BACnet Who-Is/I-Am discovery bursts and BACnet discovery activity originating from explicitly non-BAS network segments."
+  ],
+  "boxes": [
+   "Unavailable without protocol-specific BACnet evidence.",
+   "Non-default Zeek requirement: bacnet.log — ICSNPP package required: Requires the ICSNPP-BACnet package (zkg install icsnpp-bacnet). Not present in stock Zeek. | bacnet_discovery.log — ICSNPP package required: Requires the ICSNPP-BACnet package. Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Parsed discovery crossed an unexpected segment or exceeded a site-specific rate. Needs BACnet fields, BAS segmentation, and a commissioning baseline."
+ },
+ {
+  "num": 4,
+  "title": "Beaconing / C2 Communication",
+  "id": "beaconing_c2_communication",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies repeated outbound connections to the same destination at consistent intervals, a behavioral pattern commonly associated with malware command-and-control check-ins."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Repeated connections exhibit regular timing. Heartbeats, polling, and management agents can produce it."
+ },
+ {
+  "num": 5,
+  "title": "Brute Force Authentication",
+  "id": "brute_force_authentication",
+  "plain": [
+   "Inputs: any of (no single log mandatory): http.log, ssh.log, kerberos.log, ntlm.log, rdp.log, vnc.log, conn.log.",
+   "Detection: Identifies repeated authentication failures against SSH, RDP, HTTP, Kerberos, SMB/NTLM, and VNC that are consistent with automated password guessing or credential spraying."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. Zeek's SSH authentication outcomes are inferred from packet sizes. Repeated connection failures and generic HTTP status codes support weaker claims; correlate with identity logs.",
+   "Non-default Zeek requirement: vnc.log — Add-on package required: Requires a separate Zeek package (not in stock Zeek)."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Repeated protocol-level authentication failures where explicit result fields exist. Connection failures and generic HTTP status codes support weaker claims. Correlate with identity logs."
+ },
+ {
+  "num": 6,
+  "title": "Cleartext Credentials",
+  "id": "cleartext_credentials",
+  "plain": [
+   "Inputs: any of (no single log mandatory): ftp.log, http.log, smtp.log.",
+   "Detection: Identifies cleartext credential exposure in FTP, HTTP, and SMTP analysis data. Password values are redacted from results."
+  ],
+  "boxes": [
+   "Telnet support was removed from this module. Modern Zeek ships no credential analyzer for Telnet payload content, so there was no log for that half of the module to read from. Standard SMTP logs lack SMTP AUTH credential fields (enriched SMTP input is needed). The eleVADR runtime passes FTP and HTTP password-capture options. Treat retained PCAPs and raw credential-bearing logs as sensitive even though findings redact passwords."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Explicit credential fields in visible FTP or HTTP Basic, or enriched SMTP, document exposure. Standard SMTP and encrypted application traffic have narrower visibility."
+ },
+ {
+  "num": 7,
+  "title": "CoDeSys Runtime Exposure",
+  "id": "codesys_runtime_exposure",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies CODESYS programming/runtime and gateway communications using vendor-documented default ports or explicit service labels, with higher severity when runtime access reaches configured OT controllers from public or non-OT sources."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "An observed path to a known controller and a runtime service label is useful. A default port produces a candidate for verification."
+ },
+ {
+  "num": 8,
+  "title": "Control System to Enterprise IT Communication (Non-DMZ)",
+  "id": "control_system_enterprise_non_dmz",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies direct communication between configured control-system/OT assets and enterprise or other non-OT networks when neither observed endpoint is an approved control-system DMZ intermediary."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "An observed endpoint pair conflicts with approved zone policy. Confirm actual routing or firewall traversal separately if the decision depends on it."
+ },
+ {
+  "num": 9,
+  "title": "Controller Communication Jitter",
+  "id": "controller_communication_jitter",
+  "plain": [
+   "Inputs: conn.log; optional (sharpens confidence/timing when present): modbus.log, dnp3.log, s7comm.log, enip.log, cip.log.",
+   "Detection: Detects increased timing variance in established controller communications after a baseline. Uses per-message OT protocol-log timing when it is more granular than conn.log, so jitter inside one persistent session is still visible."
+  ],
+  "boxes": [
+   "Long-lived TCP sessions hide individual polling intervals.",
+   "Non-default Zeek requirement: s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek. | enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | cip.log — ICSNPP package required: Requires the ICSNPP-ENIP package. ICSNPP-ENIP writes CIP service-code detail to a separate cip.log, not enip.log. Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Timing variability increased relative to a representative baseline. Persistent sessions need message timestamps for within-session jitter."
+ },
+ {
+  "num": 10,
+  "title": "Cross-Purdue-Level Traffic",
+  "id": "cross_purdue_level_traffic",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies direct communications between Purdue levels that should not communicate directly, including control levels reaching enterprise levels without an intermediate industrial DMZ."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Observed communications cross a prohibited relationship given verified level assignments and approved intermediaries."
+ },
+ {
+  "num": 11,
+  "title": "Database Service Exposed",
+  "id": "database_service_exposed",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies database services reachable across configured network-segment boundaries or from public Internet addresses, including MySQL, SQL Server, PostgreSQL, MongoDB, Redis, Memcached, and Elasticsearch."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Observed cross-boundary attempts or sessions to a probable database. Use service evidence and session state before calling it reachable."
+ },
+ {
+  "num": 12,
+  "title": "Deprecated / Insecure Connection Services and Protocols",
+  "id": "deprecated_insecure_services_protocols",
+  "plain": [
+   "Inputs: conn.log; also used when present: ftp.log, http.log, smtp.log, telnet.log, login.log.",
+   "Detection: Identifies observed use of legacy, plaintext, or otherwise insecure connection services and insecure connection protocols."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime.",
+   "Non-default Zeek requirement: telnet.log — Custom script required: Modern Zeek ships no credential-capturing Telnet analyzer by default; there is no reliable stock Telnet credential log. | login.log — Custom script required: Legacy Zeek login framework; not a default/stock output on modern Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Recognized legacy/plaintext protocol activity supports remediation. Port-only results are candidates, and Telnet credential evidence needs separate telemetry."
+ },
+ {
+  "num": 13,
+  "title": "PPTP / Deprecated VPN Protocol",
+  "id": "deprecated_vpn_protocol",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies PPTP using TCP/1723 with GRE when available, and L2TP sessions on UDP/1701 that lack correlated IKE/IPsec evidence."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "PPTP is stronger with paired evidence. L2TP without observed IPsec evidence can reflect incomplete visibility or correlation."
+ },
+ {
+  "num": 14,
+  "title": "DNS Resolver Source Drift",
+  "id": "dns_source_drift",
+  "plain": [
+   "Inputs: dns.log.",
+   "Detection: Detects OT clients that use DNS resolvers outside explicitly trusted infrastructure or change resolver after a capture baseline."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "A visible query to a resolver outside authoritative policy supports review. Baseline-only changes can be caused by failover or reconfiguration."
+ },
+ {
+  "num": 15,
+  "title": "DNS Tunneling / Exfiltration",
+  "id": "dns_tunneling_exfiltration",
+  "plain": [
+   "Inputs: dns.log.",
+   "Detection: Identifies DNS behavior consistent with covert tunneling or exfiltration, including encoded/high-entropy subdomains, high-payload TXT/NULL/ANY queries, and sustained NXDOMAIN-heavy query patterns."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Unusual DNS naming or query behavior. Vendor telemetry, security products, and misconfiguration can look similar. Confirm intent or data transfer separately."
+ },
+ {
+  "num": 16,
+  "title": "Encrypted Session Fingerprint Change",
+  "id": "encrypted_session_fingerprint_change",
+  "plain": [
+   "Inputs: ssl.log.",
+   "Detection: Detects established TLS endpoint pairs whose observed TLS fingerprint changes after a capture baseline."
+  ],
+  "boxes": [
+   "JA3-specific drift requires extension fields."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Visible TLS features changed for a pair. Software updates and TLS termination can cause drift. JA3-specific comparisons need enriched fields."
+ },
+ {
+  "num": 17,
+  "title": "Engineers Tools Over Clear-Text (TFTP/FTP)",
+  "id": "engineering_tools_cleartext",
+  "plain": [
+   "Inputs: one of: ftp.log, tftp.log, files.log.",
+   "Detection: Detects firmware or configuration material transferred using clear-text FTP or TFTP, using Zeek FTP/TFTP/file metadata rather than port-only inference."
+  ],
+  "boxes": [
+   "non-base/extension logs. Firmware/config identification is inferred from file MIME type/name heuristics and is best-effort, not a reliable determination.",
+   "Non-default Zeek requirement: tftp.log — Add-on package required: Requires a separate Zeek Spicy-based package (not in stock Zeek)."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "FTP/TFTP transfer activity can be shown with protocol evidence. Firmware or configuration identity inferred from name or type remains a lead."
+ },
+ {
+  "num": 18,
+  "title": "Engineering Workstation Control Burst",
+  "id": "engineering_workstation_control_burst",
+  "plain": [
+   "Inputs: one of: modbus.log, dnp3.log, s7comm.log, enip.log, cip.log.",
+   "Detection: Detects bursts of control-write/programming operations from authoritative engineering workstations, including bursts on otherwise authorized paths."
+  ],
+  "boxes": [
+   "CIP service detail (writes, program/firmware services) comes from cip.log (ICSNPP-ENIP). enip.log alone carries session/registration metadata and usually lacks CIP service fields, so EtherNet/IP coverage is limited without cip.log. cip.log response rows (is_orig = F) are ignored. For DNP3, S7comm, and Modbus, verify that the selected log carries the operation fields each check needs. Non-base/extension logs.",
+   "Non-default Zeek requirement: s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek. | enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | cip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip), which writes cip.log alongside enip.log. Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "A known engineering workstation generated a burst of decoded control operations. Match it to approved work and verify operation-level ENIP fields."
+ },
+ {
+  "num": 19,
+  "title": "EtherNet/IP CIP Write and Session Abuses",
+  "id": "enip_cip_write_session_abuses",
+  "plain": [
+   "Inputs: one of: enip.log, cip.log.",
+   "Detection: Detects explicit CIP write services and excessive Forward_Open/Large_Forward_Open activity in EtherNet/IP telemetry, with optional policy checks for approved write paths. Reads CIP service-code detail from cip.log when ICSNPP-ENIP is loaded, falling back to enip.log alone when it is not."
+  ],
+  "boxes": [
+   "ICSNPP-ENIP writes enip.log (session/registration) AND cip.log (CIP service codes); CIP write/Forward_Open detail lives in cip.log, not enip.log. ENIP-only records without cip.log may not establish CIP writes.",
+   "Non-default Zeek requirement: enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | cip.log — ICSNPP package required: Requires the ICSNPP-ENIP package. ICSNPP-ENIP writes CIP service-code detail to a separate cip.log, not enip.log. Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Decoded CIP operations or session-opening patterns are reviewable. Distinguish requests, policy deviations, volume, and confirmed controller outcomes."
+ },
+ {
+  "num": 20,
+  "title": "Excessive Broadcast / Multicast in OT",
+  "id": "excessive_broadcast_multicast_ot",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects unusually high broadcast or multicast traffic rates from explicitly configured OT segments/VLANs where point-to-point traffic is expected to dominate. Uses Zeek conn.log packet counts when available and falls back to flow-event rates when packet counts are unavailable."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Measured traffic deviated from site expectations. Packet counts and flow counts answer different questions. Capture placement limits both."
+ },
+ {
+  "num": 21,
+  "title": "File Extraction on Wire (Sensitive Types)",
+  "id": "file_extraction_sensitive_types",
+  "plain": [
+   "Inputs: files.log.",
+   "Detection: Detects executable, configuration, or archive file types observed by Zeek files.log when they are transferred to external destinations or across explicitly classified OT/IT boundaries."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. Sensitive-type classification is based on MIME type, which is coarse and best-effort; it is not a reliable determination of file sensitivity."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Observed file metadata indicates a type and possible boundary crossing. MIME type gives a screening clue about sensitivity."
+ },
+ {
+  "num": 22,
+  "title": "High Fan-Out or Fan-In Patterns",
+  "id": "high_fan_in_out",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies bursts where one host contacts many distinct destinations (fan-out), or many distinct sources suddenly contact one newly observed destination (fan-in)."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "A connection pattern changed. Pollers, scanners, updates, failover, and new shared services can explain the shape."
+ },
+ {
+  "num": 23,
+  "title": "HTTP User-Agent Anomalies",
+  "id": "http_user_agent_anomalies",
+  "plain": [
+   "Inputs: http.log; also used when present: conn.log.",
+   "Detection: Identifies CLI/scripted HTTP clients and rare or missing User-Agent strings on sensitive HTTP flows using protocol telemetry and conservative baselines."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "A visible HTTP client identifier is rare, absent, or script-like. Proxies and automation are common benign explanations."
+ },
+ {
+  "num": 24,
+  "title": "ICCP / Inter-Control-Center Protocol",
+  "id": "iccp_tase2_detected",
+  "plain": [
+   "Inputs: conn.log; also used when present: mms.log.",
+   "Detection: Identifies traffic consistent with ICCP/TASE.2, used for real-time data exchange between electric utility SCADA control centers. Explicit ICCP/TASE.2 service labels are preferred; TCP/102/OSI-on-TCP is treated conservatively because other industrial protocols also use ISO-on-TCP."
+  ],
+  "boxes": [
+   "mms.log requires the ICSNPP-MMS package; stock Zeek has no MMS/ISO-on-TCP parser. Without it, this module can only see TCP/102 by port, which is treated conservatively because other industrial protocols also use ISO-on-TCP. eleVADR credits the IP protocols that Zeek captures and decodes, including MMS where configured. GOOSE and Sampled Values are Layer 2 and are not consumed by eleVADR's parser; a separate Zeek plugin can write goose.log, but eleVADR does not read it. The listed iec61850.log input does not establish GOOSE or Sampled Values coverage.",
+   "Non-default Zeek requirement: mms.log — ICSNPP package required: Requires the ICSNPP-MMS package (zkg install icsnpp-mms). Not present in stock Zeek. Covers MMS-over-TCP only; GOOSE/Sampled Values are Layer 2 and are not consumed by eleVADR's parser."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Useful protocol inventory with an explicit ICCP label or corroborating protocol details. MMS or ISO-on-TCP alone may be another application."
+ },
+ {
+  "num": 25,
+  "title": "ICMP as Data Channel",
+  "id": "icmp_data_channel",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies sustained ICMPv4 echo traffic with unusually uniform packet sizes and regular timing to external or explicitly unexpected destinations."
+  ],
+  "boxes": [
+   "conn.log does not supply per-packet length distribution. The module uses flow-level byte values or a per-flow mean as a size proxy, so reported uniformity is measured across those values, not individual packet sizes or transferred content."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Volume and timing patterns can justify review. Flow aggregates and size proxies reveal neither individual packet size distributions nor transferred content."
+ },
+ {
+  "num": 26,
+  "title": "ICS Protocol Error / Exception Spike",
+  "id": "ics_protocol_error_spike",
+  "plain": [
+   "Inputs: one of: modbus.log, dnp3.log, enip.log, cip.log, s7comm.log.",
+   "Detection: Detects elevated rates of ICS protocol error responses, including Modbus exceptions, DNP3 IIN error indications, EtherNet/IP/CIP general-status failures, and S7 error returns."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. EtherNet/IP/CIP general-status detail is read from cip.log when ICSNPP-ENIP is loaded, falling back to enip.log alone when it is not. Stock Zeek dnp3.log records the response's internal indications as a numeric 16-bit bitmask (IIN1 in the high byte, IIN2 in the low byte), and eleVADR decodes it. Only error and trouble bits count (device trouble, local control, configuration corrupt, already executing, event buffer overflow, parameter error, object unknown, function not supported); class-event, need-time, broadcast and restart bits do not. A DNP3 request with no logged response carries no IIN evidence. Maintenance, faults, and rejected requests can all raise error rates.",
+   "Non-default Zeek requirement: enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | cip.log — ICSNPP package required: Requires the ICSNPP-ENIP package. ICSNPP-ENIP writes CIP service-code detail to a separate cip.log, not enip.log. Not present in stock Zeek. | s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Parsed error responses can support an operations investigation when the required status fields exist. Maintenance, faults, and rejected requests can all raise rates."
+ },
+ {
+  "num": 27,
+  "title": "Modbus/DNP3 Write Operations Outside Allowed Paths",
+  "id": "ics_write_operations",
+  "plain": [
+   "Inputs: one of: modbus.log, dnp3.log.",
+   "Detection: Detects Modbus write operations and DNP3 write/control operations outside configured source-to-destination paths, plus protocol function codes outside an optional approved profile."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. DNP3 detection reads the stock dnp3.log fc_request name (WRITE, SELECT, OPERATE, DIRECT_OPERATE, DIRECT_OPERATE_NR). A matching request establishes an attempt; the fc_reply and iin fields of the same row, or controller records, are needed to establish its outcome. Stock Zeek writes a DNP3 row when the response arrives, so its timestamp is the response time."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "A decoded write or control request violated reviewed source/destination or function policy. Confirm execution and state change separately."
+ },
+ {
+  "num": 28,
+  "title": "Internet-Exposed ICS Device / External Admin to PLC/HMI",
+  "id": "internet_exposed_ics",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies configured ICS assets communicating directly with public IP addresses and Internet-originated administrative access to PLC, RTU, HMI, BAS, historian, or other OT assets."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Strong evidence for a visible successful or responding session involving a confirmed OT asset and public peer. Identify direction and separate attempts, observed reachability, and administrative access."
+ },
+ {
+  "num": 29,
+  "title": "IPv6 Traffic in OT Environment",
+  "id": "ipv6_traffic_ot",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies IPv6 communications observed in an OT/ICS environment that is explicitly documented as IPv4-only, including link-local, deprecated site-local, unique-local, multicast, and global IPv6."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Visible IPv6 violates explicit segment policy. Review expected link-local or multicast behavior under that policy."
+ },
+ {
+  "num": 30,
+  "title": "IRC Traffic Detected",
+  "id": "irc_traffic_detected",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies Internet Relay Chat traffic on standard IRC ports or on non-standard ports when Zeek explicitly identifies the service as IRC."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Service identification can document observed IRC. Port alone is suggestive, and IRC use alone establishes no malicious activity."
+ },
+ {
+  "num": 31,
+  "title": "JA3/JA3S Fingerprint Outliers",
+  "id": "ja3_fingerprint_outliers",
+  "plain": [
+   "Inputs: ssl.log.",
+   "Detection: Detects rare TLS client/server JA3 or JA3S fingerprints that fall outside an established, stable fingerprint baseline for a configured network segment."
+  ],
+  "boxes": [
+   "Stock TLS metadata does not establish JA3."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "A fingerprint is uncommon for the segment. Needs the extension fields and stable peer groups. Software and proxy changes can explain rarity."
+ },
+ {
+  "num": 32,
+  "title": "Kerberos AS-REP Roastable Accounts",
+  "id": "kerberos_asrep_roastable_accounts",
+  "plain": [
+   "Inputs: kerberos.log; also used when present: conn.log.",
+   "Detection: Detects Kerberos accounts explicitly observed allowing AS authentication without pre-authentication, a condition associated with AS-REP roasting."
+  ],
+  "boxes": [
+   "Default kerberos.log cannot prove absence of preauthentication. Disabled by default for this reason; enable only if the capture source is known to log pre-authentication fields.",
+   "DISABLED BY DEFAULT in eleVADR: stock Zeek cannot supply the evidence this module's claim needs, so it is switched off out of the box and produces no findings unless a non-stock capture pipeline is known to log the missing field."
+  ],
+  "boxcolor": [
+   0.99,
+   0.91,
+   0.91
+  ],
+  "value": "Unavailable on stock",
+  "value_note": "Needs an explicit pre-authentication field from a verified source. Review directory configuration for account posture. A capture can speak only to exchanges observed."
+ },
+ {
+  "num": 33,
+  "title": "Large Outbound POST/PUT to Unknown Hosts",
+  "id": "large_outbound_http_uploads",
+  "plain": [
+   "Inputs: http.log; also used when present: conn.log.",
+   "Detection: Identifies substantial HTTP POST/PUT uploads from internal clients to external, non-approved destinations using explicit request-body length when available and conn.log orig_bytes only as a conservative fallback."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "A visible request to an unapproved destination had a large body or a large flow-byte proxy. The latter is broader than request-body size. HTTPS payloads generally remain opaque."
+ },
+ {
+  "num": 34,
+  "title": "LDAP Cleartext / Anonymous Bind / Cross-Segment",
+  "id": "ldap_cleartext_anonymous_cross_segment",
+  "plain": [
+   "Inputs: any of (no single log mandatory): ldap.log, ldap_search.log, conn.log.",
+   "Detection: Identifies LDAP anonymous or simple binds without TLS, cleartext LDAP on port 389, and LDAP communications that cross configured network segments, including OT-to-enterprise directory queries."
+  ],
+  "boxes": [
+   "In Zeek 9.0.0 the bind mechanism is recorded in ldap.log: the opcode field carries \"bind simple\" or \"bind SASL\" and object is the bind DN. eleVADR derives simple and anonymous binds from those fields. Treat port 389 without affirmative TLS evidence as ambiguous, because StartTLS can upgrade the connection. Cross-segment LDAP, bind mechanism, and encryption state are assessed as separate checks.",
+   "Non-default Zeek requirement: ldap_bind.log — Not a real Zeek log: Does not exist as a Zeek log and is not an input to this module. Bind mechanism/result is carried in ldap.log."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Cross-zone LDAP may be actionable from corroborated service evidence. Mechanism and encryption checks need mapped bind and TLS evidence."
+ },
+ {
+  "num": 35,
+  "title": "LLMNR/NBT-NS/mDNS Poisoning Signals",
+  "id": "llmnr_nbtns_mdns_poisoning_signals",
+  "plain": [
+   "Inputs: dns.log.",
+   "Detection: Detects unusually frequent multicast/broadcast name-resolution queries and suspicious LLMNR, NBT-NS, or mDNS responder patterns that can be consistent with name-resolution poisoning."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. LLMNR, mDNS and NBT-NS (UDP/137) are all handled by Zeek's DNS analyzer and land in dns.log on stock Zeek. Responder attribution and corroboration still depend on the actual records. Stock Zeek writes NBT-NS replies without a query name or answers and mDNS replies from the responder to 224.0.0.251. eleVADR recovers the NBT-NS name from the matching query's transaction id and treats the endpoint that did not send the query as the responder; mDNS replies are attributed to their sender. A reply with no matching query is not attributed, and mDNS needs many distinct names before it fires."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Visible responder or volume anomalies warrant review. Stock Zeek can supply NBT-NS records. The alerts still depend on reliable responder attribution and corroboration."
+ },
+ {
+  "num": 36,
+  "title": "NetBIOS Exposure",
+  "id": "netbios_smbv1_exposure",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies NetBIOS traffic on ports 137-139 crossing configured network-segment boundaries or involving public Internet addresses."
+  ],
+  "boxes": [
+   "SMBv1 detection was removed from this module. It depended on smb_cmd.log, which is off by default in stock Zeek and known to drop commands on busy streams, and so was not a reliable basis for a finding. Only NetBIOS port-based detection remains. The module has no SMBv1 identification; its scope is boundary-crossing or public NetBIOS-port traffic."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Actual scope is cross-boundary or public NetBIOS-port traffic. The module has no SMBv1 identification."
+ },
+ {
+  "num": 37,
+  "title": "New OT Conversation Pair (Comm-Matrix Drift)",
+  "id": "new_ot_conversation_pair",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Builds a directed source-to-destination communication matrix during an OT baseline period and identifies new talker relationships that first appear after the baseline."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "A pair first appeared after the sampled baseline. A baseline missing infrequent workflows will flag known relationships."
+ },
+ {
+  "num": 38,
+  "title": "New Service Emergence in OT (Baseline Drift)",
+  "id": "new_service_emergence_ot",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies services newly observed on configured OT hosts after an established baseline period, using Zeek service identification when available and protocol/port identity as a fallback."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "A service or port newly appeared in the observation window. Confirm service identity and check patch or commissioning records."
+ },
+ {
+  "num": 39,
+  "title": "Niagara Fox Protocol Detected",
+  "id": "niagara_fox_detected",
+  "plain": [
+   "Inputs: conn.log; also used when present: ssl.log.",
+   "Detection: Identifies Tridium Niagara Fox communications on TCP/1911 and Fox-over-SSL on TCP/4911, commonly used between JACE controllers and supervisory stations in building automation systems."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Useful inventory lead when corroborated by asset or service data. Default ports and generic TLS provide weaker identification."
+ },
+ {
+  "num": 40,
+  "title": "NTP Sourced from Internet (Multi-Dest / OT)",
+  "id": "ntp_internet_multi_dest_ot",
+  "plain": [
+   "Inputs: ntp.log.",
+   "Detection: Detects OT hosts using multiple distinct globally routable NTP servers instead of a centralized trusted time source, with optional trusted-server and external-server allow-list policy."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Parsed NTP to multiple public peers supports an architecture review when allowed public servers and pool behavior are documented."
+ },
+ {
+  "num": 41,
+  "title": "NTP Source Drift",
+  "id": "ntp_source_drift",
+  "plain": [
+   "Inputs: ntp.log.",
+   "Detection: Detects NTP clients that use servers outside explicitly trusted time infrastructure or change server after a capture baseline."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "A visible time source conflicts with explicit trust policy. Baseline drift alone may be failover and overlaps with 40."
+ },
+ {
+  "num": 42,
+  "title": "OT Asset Gone Silent (Loss of Expected Periodic Comms)",
+  "id": "ot_asset_gone_silent",
+  "plain": [
+   "Inputs: conn.log; optional (sharpens confidence/timing when present): modbus.log, dnp3.log, s7comm.log, enip.log, cip.log.",
+   "Detection: Learns regular OT host/conversation cadence during a baseline period and identifies expected periodic communications that cease for materially longer than their established interval. Uses per-message OT protocol-log timing when it is more granular than conn.log, so polling inside one persistent session is still visible."
+  ],
+  "boxes": [
+   "Connection inactivity does not prove polling inactivity. When both endpoints of a pair are OT assets and both went silent, the two mirrored findings describe one outage and are merged into a single finding that lists both hosts.",
+   "Non-default Zeek requirement: s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek. | enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | cip.log — ICSNPP package required: Requires the ICSNPP-ENIP package. ICSNPP-ENIP writes CIP service-code detail to a separate cip.log, not enip.log. Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Expected traffic disappeared from a healthy capture. Verify visibility and coverage for a sufficient elapsed interval before attributing it to an asset outage."
+ },
+ {
+  "num": 43,
+  "title": "OT Host Using External / Internet DNS Resolver",
+  "id": "ot_external_dns_resolver",
+  "plain": [
+   "Inputs: dns.log.",
+   "Detection: Detects OT/control-system hosts sending DNS queries to public Internet resolvers or resolvers outside the configured OT boundary instead of approved internal DNS infrastructure."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "A parsed DNS exchange went to a resolver outside the approved boundary. Encrypted DNS may require separate resolver or endpoint evidence."
+ },
+ {
+  "num": 44,
+  "title": "Certificate Long Validity / Self-Issued in OT Mgmt",
+  "id": "ot_management_certificate_risk",
+  "plain": [
+   "Inputs: ssl.log and x509.log (both required; certificate findings need ssl.log joined to x509.log).",
+   "Detection: Identifies long-validity and self-issued TLS certificates presented by configured OT management endpoints."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. Certificate findings require an attributable certificate joined to a TLS session; x509.log alone cannot identify the serving host. Cipher and version remain visible when a TLS 1.3 certificate is encrypted. Apply local PKI policy."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Visible certificate lifetime and issuer can support a policy check. Bind the certificate to the managed endpoint and apply local PKI policy."
+ },
+ {
+  "num": 45,
+  "title": "OT Outbound Internet Connection (Any Protocol)",
+  "id": "ot_outbound_internet_any_protocol",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Generic egress catch-all for sessions initiated by configured OT/control-system assets toward globally routable Internet destinations, irrespective of application protocol."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Observed outbound traffic from an identified OT asset to a public destination. Confirm session state and approved egress purpose."
+ },
+ {
+  "num": 46,
+  "title": "OT Protocol Exposure",
+  "id": "ot_protocol_exposure",
+  "plain": [
+   "Inputs: conn.log; optional (sharpens confidence/timing when present): modbus.log, dnp3.log, enip.log, bacnet.log, s7comm.log, mms.log, iec61850.log.",
+   "Detection: Identifies industrial control protocols observed outside configured control-system network segments, including Modbus, DNP3, EtherNet/IP, BACnet, IEC 61850 MMS, and S7comm."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. eleVADR credits the IP protocols that Zeek captures and decodes, including MMS where configured. GOOSE and Sampled Values are Layer 2 and are not consumed by eleVADR's parser; a separate Zeek plugin can write goose.log, but eleVADR does not read it. The listed iec61850.log input does not establish GOOSE or Sampled Values coverage. Port-only attribution is weaker than decoded protocol evidence.",
+   "Non-default Zeek requirement: enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | bacnet.log — ICSNPP package required: Requires the ICSNPP-BACnet package (zkg install icsnpp-bacnet). Not present in stock Zeek. | s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek. | mms.log — ICSNPP package required: Requires the ICSNPP-MMS package (zkg install icsnpp-mms). Not present in stock Zeek. Covers MMS-over-TCP only; GOOSE/Sampled Values are Layer 2 and are not consumed by eleVADR's parser. | iec61850.log — Not consumed by eleVADR: GOOSE/Sampled Values are Layer 2 and are not consumed by eleVADR's parser, so this input does not establish their coverage."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "A decoded or reliably identified industrial protocol crossed the defined boundary. Port-only attribution is weaker and GOOSE/Sampled Values are outside the reviewed pipeline."
+ },
+ {
+  "num": 47,
+  "title": "OT Protocol Role Reversal",
+  "id": "ot_protocol_role_reversal",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects hosts that are established as OT protocol responders during the baseline and later begin originating that protocol toward peers."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "A stable responder began initiating a recognized protocol. Verify roles and rule out peer redundancy or reconnect behavior."
+ },
+ {
+  "num": 48,
+  "title": "PLC Program / Logic Download or Firmware Update",
+  "id": "plc_program_logic_firmware_update",
+  "plain": [
+   "Inputs: one of: modbus.log, s7comm.log, enip.log, cip.log, dnp3.log.",
+   "Detection: Detects explicit ICS protocol operations associated with PLC program/logic transfer, firmware update, or DNP3 restart/file-transfer activity."
+  ],
+  "boxes": [
+   "CIP service detail (writes, program/firmware services) comes from cip.log (ICSNPP-ENIP). enip.log alone carries session/registration metadata and usually lacks CIP service fields, so EtherNet/IP coverage is limited without cip.log. cip.log response rows (is_orig = F) are ignored. For DNP3, S7comm, and Modbus, verify that the selected log carries the operation fields each check needs. Non-base/extension logs.",
+   "Non-default Zeek requirement: s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek. | enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | cip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip), which writes cip.log alongside enip.log. Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Specific decoded operations can show programming-related activity. Distinguish downloads, uploads, file operations, restarts, and verified installation. CIP service detail requires cip.log."
+ },
+ {
+  "num": 49,
+  "title": "PLC / RTU Peer Change",
+  "id": "plc_rtu_peer_change",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects a new communication peer involving an authoritative PLC, RTU, controller, or IED after the capture baseline."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "An identified controller acquired a newly observed peer. Needs authoritative equipment roles and a baseline that includes maintenance and failover."
+ },
+ {
+  "num": 50,
+  "title": "Polling Cadence Disruption",
+  "id": "polling_cadence_disruption",
+  "plain": [
+   "Inputs: conn.log; optional (sharpens confidence/timing when present): modbus.log, dnp3.log, s7comm.log, enip.log, cip.log.",
+   "Detection: Detects established periodic OT polling whose post-baseline interval shifts materially from its learned cadence. Uses per-message OT protocol-log timing when it is more granular than conn.log, so polling inside one persistent session is still visible."
+  ],
+  "boxes": [
+   "Long-lived TCP sessions hide individual polling intervals.",
+   "Non-default Zeek requirement: s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek. | enip.log — ICSNPP package required: Requires the ICSNPP-ENIP package (zkg install icsnpp-enip). Not present in stock Zeek. | cip.log — ICSNPP package required: Requires the ICSNPP-ENIP package. ICSNPP-ENIP writes CIP service-code detail to a separate cip.log, not enip.log. Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "A measured polling interval shifted. Persistent sessions need message-level timestamps. Treat shared evidence with 09 and 42 as one incident lead."
+ },
+ {
+  "num": 51,
+  "title": "Port / Host Scanning",
+  "id": "port_host_scanning",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies rapid connection attempts from a single source to many ports on one host (port scan) or to many hosts on the same service/port (host sweep)."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Rapid fan-out of attempts supports review of scanner identity and schedule. An approved discovery run can produce the same pattern."
+ },
+ {
+  "num": 52,
+  "title": "Protocol on Unexpected / High-Risk Port",
+  "id": "protocol_unexpected_high_risk_port",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies Zeek-recognized application protocols running on unexpected ports and traffic using ports with a strong historical association with backdoors, reverse shells, proxies, or command-and-control tooling."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "A recognized protocol on an unexpected port is useful inventory evidence. A port with a historical association is a weaker signal about application or intent."
+ },
+ {
+  "num": 53,
+  "title": "Public-to-Public Traffic in Capture",
+  "id": "public_to_public_traffic",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies traffic between two globally routable IP addresses when the monitored capture is explicitly expected to contain only internal ICS/OT communications."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Traffic conflicts with an explicitly internal-only capture expectation. Check legitimate public address space, NAT placement, and mirror scope."
+ },
+ {
+  "num": 54,
+  "title": "QUIC in OT Segments",
+  "id": "quic_ot_segments",
+  "plain": [
+   "Inputs: conn.log; also used when present: quic.log.",
+   "Detection: Identifies QUIC/HTTP/3 traffic involving configured OT/control segments, with explicit protocol evidence preferred over lower-confidence UDP/443 heuristics."
+  ],
+  "boxes": [
+   "quic.log is a preliminary/evolving analyzer only present on Zeek 6.1 and newer; older Zeek builds have no quic.log and this module falls back to a low-confidence UDP/443 heuristic from conn.log alone. Zeek's client_protocol records an offered ALPN value; the module applies a combined QUIC/HTTP/3 label to recognized QUIC, so reserve an HTTP/3 application claim for stronger evidence.",
+   "Non-default Zeek requirement: quic.log — Non-default configuration required: Stock Zeek only on version 6.1 or newer; not present on older Zeek builds."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Parsed QUIC in a classified zone is useful. UDP/443 alone is a lead, and QUIC alone does not establish HTTP/3."
+ },
+ {
+  "num": 55,
+  "title": "Unexpected RDP with NLA Disabled",
+  "id": "rdp_nla_disabled",
+  "plain": [
+   "Inputs: rdp.log; also used when present: conn.log.",
+   "Detection: Identifies RDP sessions where protocol telemetry explicitly shows Network Level Authentication (NLA/CredSSP) was not used, plus lower-severity cases where NLA is explicitly not required."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. Stock RDP can report the server-selected security protocol for the observed session; a server-wide NLA policy claim requires separate policy evidence."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "An explicit negotiated security mode can establish that the observed session did not use NLA. A server-wide policy claim requires policy evidence."
+ },
+ {
+  "num": 56,
+  "title": "Remote Access Session Anomaly",
+  "id": "remote_access_session_anomaly",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects authorized remote-access sources that fan out to unusual OT targets after a baseline."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Approved remote-access sources contacted unusual OT targets relative to baseline. Shared gateways need session or identity records for user attribution."
+ },
+ {
+  "num": 57,
+  "title": "VNC / Remote Access Tool Exposure",
+  "id": "remote_access_tool_exposure",
+  "plain": [
+   "Inputs: conn.log; also used when present: vnc.log.",
+   "Detection: Identifies VNC, pcAnywhere, TeamViewer, AnyDesk, Radmin, and configured remote-access tools, with higher priority for traffic involving OT/ICS segments or public Internet peers."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime.",
+   "Non-default Zeek requirement: vnc.log — Add-on package required: Requires a separate Zeek package (not in stock Zeek)."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Parsed VNC or reliable recognition can establish use. Port labels are especially weak for tools sharing encrypted web infrastructure."
+ },
+ {
+  "num": 58,
+  "title": "Rogue DHCP Server / DHCP Activity on Static OT Segment",
+  "id": "rogue_dhcp_static_ot",
+  "plain": [
+   "Inputs: dhcp.log.",
+   "Detection: Detects DHCP offers or lease activity from unapproved servers, competing offers from multiple DHCP servers, and DHCP request/offer/lease activity on explicitly static or DHCP-prohibited OT segments."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. When unexpected_dhcp_server reports the same server, this module's \"DHCP server activity from unexpected host\" finding is merged into that finding (see its also_reported_by metadata) instead of being reported twice. The static-segment and competing-offer findings remain."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Visible DHCP traffic on a DHCP-prohibited segment, or offers from an unapproved server, can establish an actionable policy exception. Account for relays and HA."
+ },
+ {
+  "num": 59,
+  "title": "S7comm Unauthorized Write/Stop PLC",
+  "id": "s7comm_unauthorized_write_stop",
+  "plain": [
+   "Inputs: s7comm.log.",
+   "Detection: Detects explicit Siemens S7comm write/download/control operations and PLC STOP commands, with optional policy checks for approved source-to-destination control paths."
+  ],
+  "boxes": [
+   "Requires S7 function-code evidence. The S7comm parser emits detailed upload/download and S7comm-Plus data in separate logs that eleVADR does not consume; a classic S7 command remains observable in s7comm.log. Controller logs establish completion and effect.",
+   "Non-default Zeek requirement: s7comm.log — ICSNPP package required: Requires the ICSNPP-S7comm package (zkg install icsnpp-s7comm). Not present in stock Zeek."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Applicable parser fields can establish an observed command and whether its path was approved. Controller logs establish completion and effect."
+ },
+ {
+  "num": 60,
+  "title": "Service Disappearance / Replacement",
+  "id": "service_disappearance_replacement",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects OT endpoints where a baseline service disappears and a different service appears after the baseline."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "One observed service vanished as another appeared. Confirm capture continuity, service identity, and maintenance or replacement records."
+ },
+ {
+  "num": 61,
+  "title": "SMB Admin-Share Access (IPC$/ADMIN$)",
+  "id": "smb_admin_share_access",
+  "plain": [
+   "Inputs: any of (no single log mandatory): smb_mapping.log, smb_files.log, smb_cmd.log, dce_rpc.log, conn.log.",
+   "Detection: Identifies explicit SMB access to IPC$ or ADMIN$ and highlights repeated or multi-target patterns that can be consistent with remote administration or lateral movement."
+  ],
+  "boxes": [
+   "Avoid relying on nonexistent smb.log. dce_rpc.log svcctl/atsvc operations are used as corroborating evidence only, not independent proof of compromise.",
+   "Non-default Zeek requirement: smb_cmd.log — Stock Zeek, disabled by default: Ships with stock Zeek but is disabled by default; enabling it (SMB::logged_smb_cmds) exposes a debug-oriented log known to drop commands on busy streams and omit negotiate/session-setup."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "An explicit share mapping can establish access activity. Correlate repeated events with host logs to distinguish administration and lateral movement."
+ },
+ {
+  "num": 62,
+  "title": "SMB Signing Disabled or NTLMv1 Detected",
+  "id": "smb_signing_disabled_ntlmv1",
+  "plain": [
+   "Inputs: any of (no single log mandatory): smb_mapping.log, smb_files.log, smb_cmd.log, ntlm.log, conn.log.",
+   "Detection: Identifies SMB sessions explicitly observed without message signing or with signing disabled/not required, and NTLM authentication records that explicitly identify NTLMv1."
+  ],
+  "boxes": [
+   "Default SMB/NTLM logs cannot establish full claim. Disabled by default for this reason; enable only if the capture source is known to log signing/NTLM-version fields.",
+   "Non-default Zeek requirement: smb_cmd.log — Stock Zeek, disabled by default: Ships with stock Zeek but is disabled by default; enabling it (SMB::logged_smb_cmds) exposes a debug-oriented log known to drop commands on busy streams and omit negotiate/session-setup.",
+   "DISABLED BY DEFAULT in eleVADR: stock Zeek cannot supply the evidence this module's claim needs, so it is switched off out of the box and produces no findings unless a non-stock capture pipeline is known to log the missing field."
+  ],
+  "boxcolor": [
+   0.99,
+   0.91,
+   0.91
+  ],
+  "value": "Unavailable on stock",
+  "value_note": "Needs explicit, trustworthy signing or authentication-version evidence. Scope the result separately to observed session behavior and configured policy."
+ },
+ {
+  "num": 63,
+  "title": "SNMP Write / Set to OT Devices",
+  "id": "snmp_write_ot_devices",
+  "plain": [
+   "Inputs: snmp.log.",
+   "Detection: Detects SNMP SET operations or use of explicitly configured writable SNMPv1/v2c communities against OT devices, controllers, or managed network infrastructure beyond ordinary read-only polling."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Explicit SET request evidence is actionable against asset and management policy. A known community match alone establishes neither a SET nor write permission."
+ },
+ {
+  "num": 64,
+  "title": "SOCKS / Open Proxy Behavior",
+  "id": "socks_open_proxy_behavior",
+  "plain": [
+   "Inputs: one of: socks.log, http.log; also used when present: conn.log.",
+   "Detection: Identifies hosts acting as SOCKS or HTTP CONNECT proxy endpoints using explicit protocol telemetry, without inferring proxy behavior from common ports alone."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "An explicit exchange shows observed proxy use. Calling it publicly open or unauthenticated requires corroboration."
+ },
+ {
+  "num": 65,
+  "title": "TCP Reset / Connection-Abort Surge",
+  "id": "tcp_reset_abort_surge",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects bursts of reset/rejected/aborted TCP sessions against the same destination."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Concentrated failures are useful for diagnosing instability. They may come from service restarts, firewall actions, or client behavior."
+ },
+ {
+  "num": 66,
+  "title": "TLS Certificate Anomalies",
+  "id": "tls_certificate_anomalies",
+  "plain": [
+   "Inputs: any of (no single log mandatory): ssl.log, x509.log.",
+   "Detection: Identifies self-signed, expired, hostname-mismatched, weak-key, and unknown/untrusted-CA TLS certificates using Zeek ssl.log and x509.log when available."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. Certificate checks (expiry, key strength, name) need ssl.log joined to x509.log; name and trust judgments depend on the expected name, chain, local policy, and observation date. An untrusted-CA verdict requires trust context. Either log is useful alone: expired and weak-RSA-key certificates need x509.log, unknown-CA and self-signed validation results need ssl.log, and hostname mismatch needs both."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Visible certificate fields permit checks such as expiry and key strength. Name and trust judgments depend on the expected name, chain, policy, and observation date."
+ },
+ {
+  "num": 67,
+  "title": "TLS SNI Mismatch / Certificate Reuse Across Hosts",
+  "id": "tls_sni_certificate_reuse",
+  "plain": [
+   "Inputs: ssl.log and x509.log (both required; certificate findings need ssl.log joined to x509.log).",
+   "Detection: Detects TLS sessions whose SNI/server identity does not match the presented certificate and certificates reused broadly across unrelated server hosts/domains."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. A mismatch requires a visible name and a reliably linked certificate. Encrypted Client Hello can limit visibility into the intended name. Reuse can be ordinary for wildcard certificates, load balancers, and shared hosting."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "A mismatch requires a visible name and a reliably linked certificate. Reuse can be ordinary for wildcard certificates, load balancers, and shared hosting."
+ },
+ {
+  "num": 68,
+  "title": "Unexpected DHCP Server",
+  "id": "unexpected_dhcp_server",
+  "plain": [
+   "Inputs: dhcp.log.",
+   "Detection: Detects DHCP server responses from sources outside the explicitly configured trusted DHCP infrastructure."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. This finding absorbs rogue_dhcp_static_ot's duplicate \"unexpected server\" finding for the same server; the affected clients and the merged evidence are carried in devices and also_reported_by."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "An observed server reply conflicts with authoritative DHCP inventory. Reconcile with 58 and account for relay and failover topology."
+ },
+ {
+  "num": 69,
+  "title": "Unexpected Multicast Behavior",
+  "id": "unexpected_multicast_behavior",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects OT hosts initiating multicast traffic to groups outside explicitly allowed multicast destinations."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "A visible OT multicast flow violated approved group policy. Validate legitimate multicast subscriptions and ensure the relevant segment was captured."
+ },
+ {
+  "num": 70,
+  "title": "Unknown / Rogue Devices",
+  "id": "unknown_rogue_devices",
+  "plain": [
+   "Inputs: any of (no single log mandatory): conn.log, dhcp.log, arp.log.",
+   "Detection: Identifies locally observed IP or MAC addresses that are not present in the supplied asset inventory."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. The stock conn.log MAC fields depend on MAC logging; without on-segment ARP or suitable DHCP fields, inventory reconciliation may have only IPs. Corroborate DHCP leases, MACs, and ownership before attributing a device to an unauthorized actor.",
+   "Non-default Zeek requirement: arp.log — Custom script required: No stock arp.log. Requires a custom ARP-logging script, and the sensor must sit on the Layer-2 broadcast segment to see the traffic at all."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "An observed local identifier did not match the supplied inventory. Corroborate DHCP leases, MACs, and ownership before attributing it to an unauthorized device."
+ },
+ {
+  "num": 71,
+  "title": "Unusual Outbound Data Volume",
+  "id": "unusual_outbound_data_volume",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Identifies connections with unusually large Zeek orig_bytes leaving local networks, especially to external destinations or across explicitly configured trust boundaries."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Flow counts establish observed byte volume and direction. Backups, historian replication, and updates can dominate. Payload and intent require other evidence."
+ },
+ {
+  "num": 72,
+  "title": "UPnP / SSDP Exposure & IGD Port Mapping",
+  "id": "upnp_ssdp_igd_port_mapping",
+  "plain": [
+   "Inputs: one of: upnp.log, upnp_igd.log, ssdp.log; also used when present: conn.log.",
+   "Detection: Detects explicit UPnP Internet Gateway Device port-mapping activity and unexpected SSDP exposure while avoiding port-only inference from UDP/1900."
+  ],
+  "boxes": [
+   "non-base/extension logs",
+   "Non-default Zeek requirement: upnp.log — Add-on package required: Requires a separate Zeek package (not in stock Zeek). | upnp_igd.log — Add-on package required: Requires a separate Zeek package (not in stock Zeek). | ssdp.log — Add-on package required: Requires a separate Zeek package (not in stock Zeek)."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "SSDP discovery and an explicit IGD mapping action are different observations. Claim mapping only with fields that describe the operation, and independently verify whether exposure resulted."
+ },
+ {
+  "num": 73,
+  "title": "VLAN Tag Mismatch / Double-Tag Indicators",
+  "id": "vlan_tag_mismatch_double_tag",
+  "plain": [
+   "Inputs: conn.log.",
+   "Detection: Detects explicit 802.1Q VLAN IDs in Zeek conn.log that fall outside configured VLAN policy, and double-tagged/Q-in-Q connections that may indicate VLAN hopping or unexpected trunk/provider tagging."
+  ],
+  "boxes": [
+   "The eleVADR PCAP runtime now loads policy/protocols/conn/vlan-logging, which adds vlan and inner_vlan to conn.log; externally supplied Zeek logs must do the same. Verify those fields in actual output. SPAN/tap equipment may strip 802.1Q tags before capture, which makes tag-based detection impossible regardless of the logging policy. Q-in-Q can be legitimate, and double tagging alone is not evidence of a successful boundary crossing.",
+   "Non-default Zeek requirement: conn.log — Non-default configuration required: Requires the vlan-logging policy script (loaded by the eleVADR PCAP runtime) before the needed fields appear in the log."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Conditional",
+  "value_note": "Captured VLAN tags can contradict port/segment policy. Q-in-Q can be legitimate and capture gear may strip tags. Double tagging alone gives no evidence of a successful boundary crossing."
+ },
+ {
+  "num": 74,
+  "title": "Weak or Broken TLS/SSL",
+  "id": "weak_broken_tls_ssl",
+  "plain": [
+   "Inputs: any of (no single log mandatory): ssl.log, x509.log.",
+   "Detection: Identifies deprecated SSL/TLS versions, weak cipher suites, and weak certificate signature algorithms when the relevant Zeek logs are present."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime. Each check requires its own field (version and cipher from ssl.log, signature algorithm from x509.log), and a sample establishes only what was negotiated or presented. Either log is useful alone: deprecated versions and weak ciphers need ssl.log, and weak certificate signatures need x509.log."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "High",
+  "value_note": "Observed weak versions, ciphers, or certificate signatures can violate an explicit policy. Each check requires its own field, and a sample establishes only what was negotiated or presented."
+ },
+ {
+  "num": 75,
+  "title": "Weird.log Protocol Violations",
+  "id": "weird_protocol_violations",
+  "plain": [
+   "Inputs: weird.log; also used when present: conn.log.",
+   "Detection: Analyzes Zeek weird.log for malformed packets, checksum anomalies, unexpected protocol states, and other protocol-specification violations."
+  ],
+  "boxes": [
+   "Log presence and field coverage must be verified at runtime."
+  ],
+  "boxcolor": [
+   0.99,
+   0.95,
+   0.89
+  ],
+  "value": "Triage",
+  "value_note": "Parser anomalies can point to malformed traffic or collection problems. Check checksum offload, truncation, loss, and known equipment behavior before attributing cause."
+ }
+]

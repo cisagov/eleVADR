@@ -96,6 +96,12 @@ The backend exposes a complete request/response service boundary:
 
 The frontend counterpart is `analysisClient.ts`, which provides one typed `submitDetectionAnalysis()` boundary without importing backend code.
 
+## Server binding and dependency lock
+
+The HTTP server binds to `127.0.0.1` by default and exits with an error for any other address unless `--allow-non-loopback` is passed (it speaks plain HTTP). It also refuses to start on Python older than 3.12.
+
+`python freeze_platform_requirements.py` records the exact installed versions of the platform dependencies (including transitive ones) in `backend/requirements-platform.lock.txt`; `--check` verifies an environment against that lock. Generate it on the machine where `run_regression_tests.bat` passes.
+
 ## Local frontend testing
 
 See `reference/local_frontend_testing.md` for the opt-in Vite + reference API workflow.
@@ -112,6 +118,12 @@ PCAP endpoints resolve Zeek in this order: `ELEVADR_ZEEK_COMMAND`, native `zeek`
 - `reference/test_matrix.md` — dataset and gate coverage map.
 - `reference/known_limitations.md` — explicit non-goals and known gaps.
 - `reference/architecture.md` — end-to-end architecture and policy/evidence boundary.
+- `reference/authentication.md` — authentication, sessions, roles, and the local MongoDB runtime.
+- `reference/detector_waves.md` — how the registry grew from 60 to 75 modules and how each wave is validated.
+
+### Credential redaction
+
+Zeek is configured to log cleartext HTTP/FTP passwords so the cleartext-credential detector can work. `integration/finding_redaction.py` masks credential-bearing fields (passwords, SNMP communities, tokens, cookies, FTP `PASS` arguments, secrets in URLs) in every finding's `flows` and provenance before a report is serialized, in both the PCAP and the JSON API pipelines. Original log rows are never modified. Reports saved before this existed can be cleaned with `python -m backend.auth.scrub_saved_reports` (dry run) and `--apply`.
 
 ### Finding calibration
 

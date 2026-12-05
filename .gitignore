@@ -211,3 +211,8 @@ claude.md
 
 # eleVADR persisted user reports
 storage/
+
+# eleVADR platform backups contain PCAPs, reports and password hashes
+backups/
+*.evbackup
+elevadr-backup-*.zip

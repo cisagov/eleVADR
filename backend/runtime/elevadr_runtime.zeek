@@ -1,4 +1,6 @@
 @load base/frameworks/logging
+# Adds vlan / inner_vlan columns to conn.log; required by the VLAN mismatch / double-tag detector.
+@load policy/protocols/conn/vlan-logging
 
 module EleVADRARP;
 

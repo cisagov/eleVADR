@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import platform
 import shutil
 import subprocess
@@ -75,6 +74,11 @@ def collect(*, require_initialized: bool = False) -> list[Check]:
         checks.append(Check("platform configuration", "PASS" if env_path.is_file() else "FAIL", ".elevadr-platform.env present" if env_path.is_file() else "run setup_elevadr_database.bat"))
     else:
         checks.append(Check("platform configuration", "PASS" if env_path.is_file() else "INFO", "already initialized" if env_path.is_file() else "will be created during first-run setup"))
+
+    from backend.auth.local_runtime import sync_warnings
+
+    warnings = sync_warnings()
+    checks.append(Check("data location", "WARN" if warnings else "PASS", "; ".join(warnings) if warnings else "not inside a cloud-synced folder"))
 
     node_modules = ROOT / "frontend" / "node_modules"
     checks.append(Check("frontend dependencies", "PASS" if node_modules.is_dir() else "INFO", "installed" if node_modules.is_dir() else "first-run setup will run npm ci"))

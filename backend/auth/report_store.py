@@ -5,11 +5,13 @@ import json
 import os
 import re
 import tempfile
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .config import AuthConfig
+from .limits import MAX_NOTES_BYTES, SAVE_LOCK, SavedItemLimitError, ensure_room, limit_from_env
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,160}$")
 
@@ -62,9 +64,45 @@ def _report_connection_count(report: dict[str, Any]) -> int:
     return 0
 
 
+MAX_NOTE_KEY_CHARS = 512
+MAX_NOTE_ENTRIES = 10_000
+
+
+def _string_map(value: Any, label: str) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be an object")
+    if len(value) > MAX_NOTE_ENTRIES:
+        raise ValueError(f"{label} has more than {MAX_NOTE_ENTRIES} entries")
+    clean: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or len(key) > MAX_NOTE_KEY_CHARS:
+            raise ValueError(f"{label} contains an invalid key")
+        if not isinstance(item, str):
+            raise ValueError(f"{label} values must be text")
+        clean[key] = item
+    return clean
+
+
+def validate_notes(section_notes: Any, entity_notes: Any, entity_overrides: Any) -> tuple[dict[str, str], dict[str, str], dict[str, dict[str, str]]]:
+    """Enforce the documented shape: text notes and one level of text overrides."""
+    sections = _string_map(section_notes, "sectionNotes")
+    entities = _string_map(entity_notes, "entityNotes")
+    if not isinstance(entity_overrides, dict):
+        raise ValueError("entityOverrides must be an object")
+    if len(entity_overrides) > MAX_NOTE_ENTRIES:
+        raise ValueError(f"entityOverrides has more than {MAX_NOTE_ENTRIES} entries")
+    overrides: dict[str, dict[str, str]] = {}
+    for key, fields in entity_overrides.items():
+        if not isinstance(key, str) or len(key) > MAX_NOTE_KEY_CHARS:
+            raise ValueError("entityOverrides contains an invalid key")
+        overrides[key] = _string_map(fields, "entityOverrides entry")
+    return sections, entities, overrides
+
+
 class MongoReportStore:
     def __init__(self, config: AuthConfig) -> None:
         self.config = config
+        self._notes_lock = threading.Lock()  # notes are read-modify-write on one JSON file
         self._client: Any = None
         self._reports: Any = None
         default_root = Path(__file__).resolve().parents[2] / "storage"
@@ -80,7 +118,12 @@ class MongoReportStore:
         self._reports = self._client[self.config.mongodb_database]["reports"]
         self._reports.create_index([("owner_id", ASCENDING), ("created_at", DESCENDING)], name="reports_owner_created")
         self._reports.create_index([("owner_id", ASCENDING), ("report_id", ASCENDING)], unique=True, name="reports_owner_report_unique")
+        _first = not self.root.exists()
         self.root.mkdir(parents=True, exist_ok=True)
+        if _first:
+            from backend.fs_permissions import restrict_to_owner
+
+            restrict_to_owner(self.root)
 
     def close(self) -> None:
         if self._client is not None:
@@ -94,47 +137,65 @@ class MongoReportStore:
             raise ValueError(f"Invalid {label}")
         return value
 
+    def check_capacity(self, owner_id: str) -> None:
+        """Raise SavedItemLimitError if ``owner_id`` cannot save another report.
+
+        Called before an analysis starts so a user at the cap is told up front instead of
+        losing a finished analysis at the end.
+        """
+        if self._reports is None:
+            raise RuntimeError("Report store is not connected")
+        ensure_room(
+            self._reports, {"owner_id": owner_id}, {"owner_id": owner_id, "report_id": "\x00new"},
+            limit=limit_from_env("ELEVADR_MAX_SAVED_REPORTS", 1000), label="saved reports",
+        )
+
     def save(self, owner_id: str, username: str, report: dict[str, Any], source_filename: str, capture_id: str | None = None) -> dict[str, Any]:
         if self._reports is None:
             raise RuntimeError("Report store is not connected")
         owner = self._safe(owner_id, "owner id")
         report_id = self._safe(str(report.get("report_id") or ""), "report id")
-        directory = self.root / "users" / owner / "reports"
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{report_id}.json"
-        payload = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        fd, temp_name = tempfile.mkstemp(prefix=f".{report_id}-", suffix=".tmp", dir=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_name, path)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
-        now = datetime.now(UTC)
-        findings = report.get("arch_insights", {}).get("detector_findings", []) if isinstance(report.get("arch_insights"), dict) else []
-        doc = {
-            "owner_id": owner_id,
-            "owner_username": username,
-            "report_id": report_id,
-            "source_filename": source_filename,
-            "updated_at": now,
-            "report_path": str(path.relative_to(self.root)),
-            "report_version": str(report.get("report_version") or report.get("version") or ""),
-            "finding_count": len(findings) if isinstance(findings, list) else 0,
-            "device_count": _report_device_count(report),
-            "service_count": _report_service_count(report),
-            "connection_count": _report_connection_count(report),
-            "capture_id": capture_id,
-        }
-        query = {"owner_id": owner_id, "report_id": report_id}
-        self._reports.update_one(
-            query,
-            {"$set": doc, "$setOnInsert": {"created_at": now, "title": source_filename or report_id}},
-            upsert=True,
-        )
+        with SAVE_LOCK:
+            ensure_room(  # before anything is written, so a refusal leaves no orphan file behind
+                self._reports, {"owner_id": owner_id}, {"owner_id": owner_id, "report_id": report_id},
+                limit=limit_from_env("ELEVADR_MAX_SAVED_REPORTS", 1000), label="saved reports",
+            )
+            directory = self.root / "users" / owner / "reports"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{report_id}.json"
+            payload = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            fd, temp_name = tempfile.mkstemp(prefix=f".{report_id}-", suffix=".tmp", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_name, path)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
+            now = datetime.now(UTC)
+            findings = report.get("arch_insights", {}).get("detector_findings", []) if isinstance(report.get("arch_insights"), dict) else []
+            doc = {
+                "owner_id": owner_id,
+                "owner_username": username,
+                "report_id": report_id,
+                "source_filename": source_filename,
+                "updated_at": now,
+                "report_path": str(path.relative_to(self.root)),
+                "report_version": str(report.get("report_version") or report.get("version") or ""),
+                "finding_count": len(findings) if isinstance(findings, list) else 0,
+                "device_count": _report_device_count(report),
+                "service_count": _report_service_count(report),
+                "connection_count": _report_connection_count(report),
+                "capture_id": capture_id,
+            }
+            query = {"owner_id": owner_id, "report_id": report_id}
+            self._reports.update_one(
+                query,
+                {"$set": doc, "$setOnInsert": {"created_at": now, "title": source_filename or report_id}},
+                upsert=True,
+            )
         stored = self._reports.find_one(query)
         if not stored:
             raise RuntimeError("Persisted report metadata could not be reloaded")
@@ -275,33 +336,37 @@ class MongoReportStore:
         if self._reports is None:
             raise RuntimeError("Report store is not connected")
         report_id = self._safe(report_id, "report id")
-        query = {"owner_id": owner_id, "report_id": report_id}
-        row = self._reports.find_one(query)
-        if not row:
-            return None
-        path = (self.root / str(row["report_path"])).resolve()
-        if self.root not in path.parents:
-            raise RuntimeError("Stored report path escaped storage root")
-        try:
-            report = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        report["section_notes"] = section_notes
-        report["entity_notes"] = entity_notes
-        report["entity_overrides"] = entity_overrides
-        directory = path.parent
-        payload = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        fd, temp_name = tempfile.mkstemp(prefix=f".{report_id}-", suffix=".tmp", dir=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_name, path)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
-        self._reports.update_one(query, {"$set": {"updated_at": datetime.now(UTC)}})
+        if len(json.dumps([section_notes, entity_notes, entity_overrides], default=str)) > MAX_NOTES_BYTES:
+            raise SavedItemLimitError(f"Notes are larger than the {MAX_NOTES_BYTES // (1024 * 1024)} MB limit.")
+        section_notes, entity_notes, entity_overrides = validate_notes(section_notes, entity_notes, entity_overrides)
+        with self._notes_lock:
+            query = {"owner_id": owner_id, "report_id": report_id}
+            row = self._reports.find_one(query)
+            if not row:
+                return None
+            path = (self.root / str(row["report_path"])).resolve()
+            if self.root not in path.parents:
+                raise RuntimeError("Stored report path escaped storage root")
+            try:
+                report = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return None
+            report["section_notes"] = section_notes
+            report["entity_notes"] = entity_notes
+            report["entity_overrides"] = entity_overrides
+            directory = path.parent
+            payload = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            fd, temp_name = tempfile.mkstemp(prefix=f".{report_id}-", suffix=".tmp", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_name, path)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
+            self._reports.update_one(query, {"$set": {"updated_at": datetime.now(UTC)}})
         return report
 
     def rename(self, owner_id: str, report_id: str, title: str) -> dict[str, Any] | None:

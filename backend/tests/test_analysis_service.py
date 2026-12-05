@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import copy
 import json
 from pathlib import Path
 import unittest
-from unittest.mock import patch
 
 from backend.integration.analysis_service import analyze_detection_request
 from backend.integration.api_contract import RESPONSE_CONTRACT_VERSION

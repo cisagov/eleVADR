@@ -353,3 +353,18 @@
   background: #f7fafc;
   color: #526f86;
 }
+
+.findings-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-end;
+  color: #3c5a73;
+  font-size: var(--text-sm, 0.9rem);
+}
+.related-badge {
+  display: block;
+  margin-top: 3px;
+  color: #1a4f8c;
+  font-weight: 600;
+}
