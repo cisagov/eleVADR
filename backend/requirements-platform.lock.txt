@@ -8,4 +8,4 @@ cryptography==45.0.7
 dnspython==2.8.0
 pycparser==3.0
 pyjwt==2.12.1
-pymongo==4.18.2
+pymongo==4.20.2
