@@ -132,9 +132,10 @@ export function migrateProfile(value: unknown): {
       raw.captureScope && typeof raw.captureScope === "object"
         ? { ...empty.captureScope, ...(raw.captureScope as object) }
         : empty.captureScope,
-    segments: objectArray(raw.segments).map((x) =>
-      stripLegacyFlags(x),
-    ) as unknown as DetectionConfigurationProfile["segments"],
+    segments: objectArray(raw.segments).map((x) => ({
+      ...stripLegacyFlags(x),
+      vlanId: cleanVlan(x.vlanId),
+    })) as unknown as DetectionConfigurationProfile["segments"],
     assets: objectArray(raw.assets).map((x) => ({
       ...stripLegacyFlags(x),
       macAddresses: stringArray(
@@ -201,6 +202,22 @@ export function migrateProfile(value: unknown): {
     issues: [...issues, ...validateProfile(profile)],
     migrated: version !== 3,
   };
+}
+
+/**
+ * A saved profile can carry a blank VLAN as null, "" or NaN instead of leaving it out. Those mean "no VLAN",
+ * not "invalid VLAN". Numeric strings become numbers. Anything else is kept so validation can report it.
+ */
+export function cleanVlan(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "" || text === "-") return undefined;
+    const parsed = Number(text);
+    return Number.isNaN(parsed) ? (value as unknown as number) : parsed;
+  }
+  if (typeof value === "number" && Number.isNaN(value)) return undefined;
+  return value as number;
 }
 
 export function normalizeProfile(
@@ -680,7 +697,7 @@ const CONTEXT_REQUIREMENTS: Record<
   public_to_public_traffic: (p) =>
     p.captureScope.internalIcsOnlyExpected
       ? undefined
-      : "Enable 'Internal ICS/OT traffic only expected' in Capture Scope before treating public-to-public traffic as anomalous.",
+      : "Tick 'My capture should contain only internal OT traffic' in Capture Scope before treating public-to-public traffic as anomalous.",
   unknown_rogue_devices: (p) =>
     p.assets.length && p.assets.some((x) => x.ip || x.macAddresses.length)
       ? undefined

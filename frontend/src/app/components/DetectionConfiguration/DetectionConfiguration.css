@@ -1576,3 +1576,47 @@
     overflow: auto;
   }
 }
+
+.wizard-missing-where {
+  display: block;
+  margin-top: 4px;
+  color: #34506a;
+}
+.wizard-goto {
+  margin-left: 6px;
+  padding: 2px 10px;
+  border: 1px solid #2d5b85;
+  border-radius: 6px;
+  background: #fff;
+  color: #2d5b85;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wizard-goto:hover {
+  background: #eaf1f7;
+}
+
+.wizard-problems {
+  margin: 10px 0 14px;
+  padding: 10px 14px;
+  border: 1px solid #e0a3a3;
+  border-left: 5px solid #b03a3a;
+  border-radius: 8px;
+  background: #fdf1f1;
+}
+.wizard-problems h4 {
+  margin: 0 0 6px;
+  color: #7a2323;
+}
+.issue-group-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.issue-group-list > li {
+  margin-bottom: 8px;
+}
+.issue-group-list ul {
+  margin: 3px 0 4px;
+  padding-left: 18px;
+  color: #34506a;
+}

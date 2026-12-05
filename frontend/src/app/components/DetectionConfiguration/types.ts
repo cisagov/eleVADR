@@ -135,4 +135,12 @@ export interface ValidationIssue {
   path: string;
   message: string;
   severity: "error" | "warning";
+  /** Which entry the issue is about, e.g. `Network segment "Observed 10.1.2.0/24"`. */
+  item?: string;
+  /** The offending value as entered, when there is one. */
+  value?: string;
+  /** Tab where the entry is edited (a dialog tab id). */
+  tab?: string;
+  /** Human name of that tab. */
+  tabLabel?: string;
 }

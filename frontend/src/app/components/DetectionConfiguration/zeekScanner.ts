@@ -393,9 +393,11 @@ export async function scanZeekFiles(
         first(row, "id.resp_h", "destination_ip", "dst_ip", "dst"),
       );
       const proto = text(first(row, "proto", "protocol")).toLowerCase();
-      const port = numberValue(
-        first(row, "id.resp_p", "destination_port", "dst_port"),
-      );
+      // ICMP has no transport port. Zeek fills id.resp_p with a message code (often 0), which is not a port and
+      // would be rejected by validation, so it is left blank. TCP/UDP rows keep whatever port was observed.
+      const port = /^(icmp|icmp6|icmpv6|ipv6-icmp)$/.test(proto)
+        ? undefined
+        : numberValue(first(row, "id.resp_p", "destination_port", "dst_port"));
       const service = text(
         first(row, "service", "protocol_name", "application"),
       ).toLowerCase();

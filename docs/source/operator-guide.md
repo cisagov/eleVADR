@@ -244,6 +244,31 @@ ELEVADR_BACKUP_PASSPHRASE=
 
 Keep real secrets out of source control, release packages, screenshots, logs, and support transcripts.
 
+## Filling in the Detection Context ##
+
+Everything in the Detection Context is optional. You can run an analysis with it empty. Each item lets
+specific detectors draw stronger conclusions, so fill in what you know and skip what does not apply to your
+network.
+
+- **Capture Scope** has three yes/no questions about what your capture point can see. Tick a box only if it is
+  definitely true. An unticked box means "not stated": nothing is assumed.
+- **Complete Context** lists the optional items you have not filled in yet. Each entry names the tab where you add it
+  and has a button that opens that tab. Items that do not apply, such as Control Authorization when you run no
+  control protocols, can be skipped. The percentage shows how many optional items you have filled in; it is not a
+  grade or a readiness score.
+- The Capture Scope tab and the second step of Complete Context ask the same three questions, and your answers are
+  shared between them.
+- **Finding gaps in a long Observed Communications table:** use the **Show** menu to list only communications with a
+  missing port, protocol or service, an invalid value, or duplicates. Each choice shows its count. "Missing port" does
+  not count ICMP and similar protocols, which have no ports. A row you edit stays listed even after the edit stops it
+  matching, so you can finish typing; use **Refresh list** to drop the rows you have fixed. "Invalid port" lists ports that are present but outside
+  1 to 65535, including 0. A port of 0 on ICMP is not an error: the Zeek scan leaves the port blank for ICMP. The table notes how many rows are shown and has a
+  **Show all** button.
+- **Invalid values** are listed at the top of Complete Context, and again in the dialog that appears when a save is
+  refused. Each entry names the segment, asset or other item, shows the value you entered, and has a button that
+  opens the tab where you fix it. Identical problems are grouped, so 30 segments with the same bad value appear as
+  one line followed by the first few segments. A profile cannot be saved while any invalid value remains.
+
 ## Reviewing results ##
 
 eleVADR is a screening aid. It processes one passive capture and reports what it observed and what the

@@ -337,4 +337,19 @@ describe("Detection Configuration Zeek scanner", () => {
       merged.communicationPairs.map((pair) => pair.protocol).sort(),
     ).toEqual(["tcp", "udp"]);
   });
+
+  it("leaves the port blank for ICMP, but keeps a real port 0 on TCP/UDP so validation can report it", async () => {
+    const conn = [
+      "#separator \\x09",
+      "#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tservice",
+      "1\tC1\t10.10.10.20\t8\t10.10.10.10\t0\ticmp\t-",
+      "2\tC2\t10.10.10.21\t40000\t10.10.10.10\t0\ttcp\t-",
+      "3\tC3\t10.10.10.22\t40000\t10.10.10.10\t502\ttcp\tmodbus",
+    ].join("\n");
+    const result = await scanZeekFiles([new File([conn], "conn.log")]);
+    const byProto = (proto: string) => result.pairs.filter((p) => p.protocol === proto);
+    expect(byProto("icmp")).toHaveLength(1);
+    expect(byProto("icmp")[0].destinationPort).toBeUndefined();
+    expect(byProto("tcp").map((p) => p.destinationPort).sort()).toEqual([0, 502]);
+  });
 });
