@@ -98,7 +98,7 @@ def run_cases(verbose: bool = True) -> list[str]:
         ("AnalysisCanceledError" in upload and "status.status === \"canceled\"" in upload) or (_ for _ in ()).throw(AssertionError())
     ))
     check("PCAP context profile creation/deletion stays in the PCAP chooser workflow", lambda: (
-        ("createNewDetectionContext" in upload and "deleteSelectedDetectionContext" in upload and "+ New Context" in upload) or (_ for _ in ()).throw(AssertionError())
+        ("createNewDetectionContext" in upload and "deleteSelectedDetectionContext" in upload and 'aria-label="New Context"' in upload) or (_ for _ in ()).throw(AssertionError())
     ))
     check("PCAP context chooser summarizes selected detection modules and can open module selection", lambda: (
         ("Module Selection" in upload and "Context Profile" in upload and "detection modules selected for this context" in upload and "aria-label=\"Edit Modules\"" in upload and "aria-label={" in upload and "onOpenDetectionModules=" in app)

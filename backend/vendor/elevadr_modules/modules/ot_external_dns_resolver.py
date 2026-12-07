@@ -7,6 +7,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 
 MAX_EVIDENCE_ROWS = 10
 OT_ROLE_TOKENS = {"ot", "control", "ics", "scada", "operations", "industrial", "process", "plc", "hmi", "rtu", "dcs", "bas", "bms"}
@@ -353,12 +354,7 @@ def _segment_for_ip(value: str, segments: list[_Segment]) -> _Segment | None:
         address = ipaddress.ip_address(value)
     except ValueError:
         return None
-    best: _Segment | None = None
-    for segment in segments:
-        if address.version == segment.network.version and address in segment.network:
-            if best is None or segment.network.prefixlen > best.network.prefixlen:
-                best = segment
-    return best
+    return most_specific_segment(segments, address)
 
 
 def _segment_is_ot(segment: _Segment | None) -> bool:

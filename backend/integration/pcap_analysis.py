@@ -17,6 +17,7 @@ from typing import Any, Callable, Mapping
 from backend.adapters.detection_context_adapter import compile_detection_context_metadata, validate_profile_v3
 from backend.integration.detector_runtime import ensure_detector_package
 from backend.integration.coverage import attach_coverage, build_coverage_summary
+from backend.integration.detector_heartbeat import DetectorHeartbeat
 from backend.integration.finding_correlation import correlate_serialized_results
 from backend.integration.finding_provenance import attach_finding_provenance
 from backend.integration.finding_redaction import redact_finding_flows, redact_tree
@@ -78,24 +79,31 @@ def _analyze_loaded_zeek_context(
     total = len(requested_ids)
     if total == 0:
         _emit(progress, "detectors", 96, "No detector modules were selected.", None)
-    for index, module_id in enumerate(requested_ids, start=1):
-        detector_progress = 86 + int((10 * (index - 1)) / max(total, 1))
-        _emit(progress, "detectors", detector_progress, f"Running detector modules {index}/{total}…", module_id)
-        module = MODULES.get(module_id)
-        if module is None:
-            module_errors.append({"code": "unknown_module", "moduleId": module_id, "message": f"Unknown detector module: {module_id}"})
-            continue
-        try:
-            result = module.analyze(context)
-            calibrate_module_result(module, result)
-            attach_finding_provenance(module, result, context)
-            redact_finding_flows(result)  # after provenance (needs original rows); before serialization
-            serialized = result.to_dict() if hasattr(result, "to_dict") else dict(result)
-            attach_coverage(module, context, serialized)
-            module_results.append(serialized)
-        except Exception as exc:  # detector isolation boundary: one failing module must not abort the analysis
-            logging.getLogger("elevadr.analysis").warning("Detector module %s failed", module_id, exc_info=True)
-            module_errors.append({"code": "module_execution_failed", "moduleId": module_id, "message": f"{type(exc).__name__}: {exc}"})
+    connection_count = len(getattr(context, "connections", None) or [])
+    # One background thread reports which detector is running and for how long, so a slow module on a large capture is
+    # visibly working. See detector_heartbeat for how it interacts with cancellation.
+    with DetectorHeartbeat(lambda stage, value, message, detail: _emit(progress, stage, value, message, detail)) as heartbeat:
+        for index, module_id in enumerate(requested_ids, start=1):
+            detector_progress = 86 + int((10 * (index - 1)) / max(total, 1))
+            _emit(progress, "detectors", detector_progress, f"Running detector modules {index}/{total}…", module_id)
+            module = MODULES.get(module_id)
+            if module is None:
+                module_errors.append({"code": "unknown_module", "moduleId": module_id, "message": f"Unknown detector module: {module_id}"})
+                continue
+            heartbeat.begin(index, total, module_id, detector_progress, connection_count)
+            try:
+                result = module.analyze(context)
+                calibrate_module_result(module, result)
+                attach_finding_provenance(module, result, context)
+                redact_finding_flows(result)  # after provenance (needs original rows); before serialization
+                serialized = result.to_dict() if hasattr(result, "to_dict") else dict(result)
+                attach_coverage(module, context, serialized)
+                module_results.append(serialized)
+            except Exception as exc:  # detector isolation boundary: one failing module must not abort the analysis
+                logging.getLogger("elevadr.analysis").warning("Detector module %s failed", module_id, exc_info=True)
+                module_errors.append({"code": "module_execution_failed", "moduleId": module_id, "message": f"{type(exc).__name__}: {exc}"})
+            finally:
+                heartbeat.end()
     correlate_serialized_results(module_results)
     if total:
         _emit(progress, "detectors", 96, f"Detector analysis complete: {len(module_results)}/{total} modules completed.", f"{len(module_errors)} module error(s)")

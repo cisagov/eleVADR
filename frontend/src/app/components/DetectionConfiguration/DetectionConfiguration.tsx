@@ -22,6 +22,7 @@ import {
   normalizeProfile,
   readiness,
   saveProfile,
+  withoutScannerEntries,
 } from "./profile";
 import {
   AssetRecord,
@@ -1064,17 +1065,7 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
     setTimeout(() => csvInput.current?.click(), 0);
   };
   const clearScanned = () => {
-    setProfile({
-      ...profile,
-      segments: profile.segments.filter((x) => x.source !== "zeek"),
-      assets: profile.assets.filter((x) => x.source !== "zeek"),
-      infrastructure: profile.infrastructure.filter((x) => x.source !== "zeek"),
-      communicationPairs: profile.communicationPairs.filter(
-        (x) => x.source !== "zeek",
-      ),
-      scan: { filesScanned: 0, recordsParsed: 0, logTypes: {}, warnings: [] },
-      updatedAt: new Date().toISOString(),
-    });
+    setProfile(withoutScannerEntries(profile));
     setStatus(
       "Scanner-derived entries cleared. User-edited entries were kept.",
     );
@@ -1244,9 +1235,12 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
               onClick={() => {
                 setModal(null);
                 setTab(group.tab as TabId);
+                // land on exactly the entries that have the problem
+                if (group.pairFilter) applyPairView(group.pairFilter, "");
               }}
             >
               Go to {group.tabLabel}
+              {group.pairFilter ? " (filtered to these entries)" : ""}
             </button>
           )}
         </li>

@@ -7,6 +7,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 
 
 MAX_EVIDENCE_ROWS = 25
@@ -419,22 +420,43 @@ def _load_segments(metadata: dict[str, Any]) -> list[dict[str, str]]:
     return segments
 
 
+class _ParsedSegment:
+    """A configured subnet (a dict with a ``cidr``) paired with its parsed network, for the shared subnet index."""
+
+    __slots__ = ("network", "segment")
+
+    def __init__(self, network: ipaddress.IPv4Network | ipaddress.IPv6Network, segment: dict[str, str]) -> None:
+        self.network = network
+        self.segment = segment
+
+
+_PARSED_CACHE: dict[int, tuple[list[dict[str, str]], int, list[_ParsedSegment]]] = {}
+
+
+def _parsed_segments(segments: list[dict[str, str]]) -> list[_ParsedSegment]:
+    """Parse each subnet's text once per list. It used to be re-parsed for every connection."""
+    cached = _PARSED_CACHE.get(id(segments))
+    if cached is not None and cached[0] is segments and cached[1] == len(segments):
+        return cached[2]
+    parsed: list[_ParsedSegment] = []
+    for segment in segments:
+        try:
+            parsed.append(_ParsedSegment(ipaddress.ip_network(segment["cidr"], strict=False), segment))
+        except ValueError:
+            continue  # an invalid subnet never matches
+    if len(_PARSED_CACHE) >= 8:
+        _PARSED_CACHE.clear()
+    _PARSED_CACHE[id(segments)] = (segments, len(segments), parsed)
+    return parsed
+
+
 def _segment_for_ip(value: str, segments: list[dict[str, str]]) -> dict[str, str] | None:
     try:
         address = ipaddress.ip_address(value)
     except ValueError:
         return None
-    matches: list[tuple[int, dict[str, str]]] = []
-    for segment in segments:
-        try:
-            network = ipaddress.ip_network(segment["cidr"], strict=False)
-        except ValueError:
-            continue
-        if address in network:
-            matches.append((network.prefixlen, segment))
-    if not matches:
-        return None
-    return max(matches, key=lambda item: item[0])[1]
+    match = most_specific_segment(_parsed_segments(segments), address)
+    return None if match is None else match.segment
 
 
 def _normalize_role(value: Any) -> str:

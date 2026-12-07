@@ -442,12 +442,22 @@ export function pairsInView(
 }
 
 export interface IssueGroup {
+  /** For communication problems: the Observed Communications filter that lists exactly these entries. */
+  pairFilter?: PairFilter;
   message: string;
   severity: "error" | "warning";
   tab?: string;
   tabLabel?: string;
   /** Description of each affected entry, with the offending value when known. */
   items: string[];
+}
+
+function pairFilterFor(issue: ValidationIssue): PairFilter | undefined {
+  const [group, , field] = issue.path.split(".");
+  if (group !== "pairs") return undefined;
+  if (field === "destinationPort") return "bad-port";
+  if (field === "duplicate") return "duplicate";
+  return "invalid";
 }
 
 /** Groups issues with the same message and tab, so 35 identical errors read as one problem. */
@@ -457,7 +467,14 @@ export function groupIssues(issues: ValidationIssue[]): IssueGroup[] {
     const key = `${issue.severity}|${issue.tab ?? ""}|${issue.message}`;
     const group =
       groups.get(key) ??
-      { message: issue.message, severity: issue.severity, tab: issue.tab, tabLabel: issue.tabLabel, items: [] };
+      {
+        message: issue.message,
+        severity: issue.severity,
+        tab: issue.tab,
+        tabLabel: issue.tabLabel,
+        pairFilter: pairFilterFor(issue),
+        items: [],
+      };
     if (issue.item) {
       const text = issue.value !== undefined && issue.value !== "" ? `${issue.item}: entered "${issue.value}"` : issue.item;
       if (!group.items.includes(text)) group.items.push(text);

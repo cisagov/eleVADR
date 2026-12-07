@@ -7,6 +7,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 
 MAX_EVIDENCE_ROWS = 50
 NETBIOS_PORTS = {137, 138, 139}
@@ -200,8 +201,7 @@ def _segment_for(ip, segments):
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return None
-    matches = [s for s in segments if addr.version == s.network.version and addr in s.network]
-    return max(matches, key=lambda s: s.network.prefixlen) if matches else None
+    return most_specific_segment(segments, addr)
 
 
 def _segment_pair_set(value):

@@ -9,12 +9,33 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import json
+import os
 from datetime import datetime, timezone
 from ipaddress import ip_address
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
 
+
+
+# A capture with hundreds of thousands of connections and tens of thousands of distinct hosts (a flood or a scan) used to
+# produce a report of 80 MB or more, which is sent to the browser in one piece and held in memory by both ends. The long
+# lists below are therefore limited, keeping the most relevant entries first. Every total, count and detector result is
+# still computed over the whole capture. A value of 0 removes a limit.
+DEFAULT_MAX_CONNECTIONS = 20_000
+DEFAULT_MAX_DEVICES = 5_000
+DEFAULT_MAX_PATHS = 2_000
+DEFAULT_MAX_FINDINGS_MB = 8
+_SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4}
+
+
+def _limit(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        value = default
+    return max(value, 0)
 
 
 def _stable_json_value(value: Any) -> Any:
@@ -57,6 +78,52 @@ def _stable_module_results(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, 
             row["findings"] = sorted((dict(item) if isinstance(item, Mapping) else item for item in findings), key=_stable_json_key)
         stable.append(row)
     return sorted(stable, key=lambda row: (_text(row.get("module_id")), _stable_json_key(row)))
+
+def _limit_findings(module_results: list[dict[str, Any]], budget_mb: int) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
+    """Keep the findings within a size budget, most severe first and spread across modules.
+
+    Every finding is carried twice in the report (flattened and inside each module result), and a flood can make each
+    module emit thousands, which makes the report too large for a browser to load. Under the budget nothing changes.
+    Over it, findings are kept in severity order (round-robin across modules within a severity) until the budget is
+    used; a module that lost findings records ``findings_total``, and the limit is recorded for the report to state.
+    """
+    count = sum(len(r["findings"]) for r in module_results if isinstance(r.get("findings"), list))
+    if not budget_mb or count < 500:
+        return module_results, None
+    budget = budget_mb * 1_000_000
+    sized: list[tuple[int, int, int, int, int]] = []
+    total_bytes = 0
+    for m_index, row in enumerate(module_results):
+        findings = row.get("findings")
+        if not isinstance(findings, list):
+            continue
+        for position, item in enumerate(findings):
+            size = len(json.dumps(item, separators=(",", ":"), default=str))
+            total_bytes += size
+            rank = _SEVERITY_RANK.get(_text(item.get("severity") if isinstance(item, Mapping) else "").lower(), 4)
+            sized.append((rank, position, m_index, position, size))
+    if total_bytes <= budget:
+        return module_results, None
+    keep: set[tuple[int, int]] = set()
+    used = 0
+    for _, _, m_index, position, size in sorted(sized):
+        if used + size > budget:
+            break
+        used += size
+        keep.add((m_index, position))
+    limited: list[dict[str, Any]] = []
+    for m_index, row in enumerate(module_results):
+        findings = row.get("findings")
+        if not isinstance(findings, list):
+            limited.append(row)
+            continue
+        new_row = dict(row)
+        new_row["findings"] = [item for position, item in enumerate(findings) if (m_index, position) in keep]
+        if len(new_row["findings"]) < len(findings):
+            new_row["findings_total"] = len(findings)
+        limited.append(new_row)
+    return limited, {"total": count, "listed": len(keep)}
+
 
 def _text(value: Any, default: str = "") -> str:
     return str(value) if value not in (None, "") else default
@@ -157,6 +224,32 @@ def _device(ip: str, asset: Mapping[str, Any] | None, incoming: Iterable[str], o
     }
 
 
+def _most_relevant_connections(
+    rows: list[dict[str, Any]], finding_devices: set[str], ot_services: set[str], cap: int
+) -> list[dict[str, Any]]:
+    """Keep ``cap`` connections: those involving a host named in a finding or an OT/ICS service first, then the busiest.
+    The kept rows stay in their original (time) order."""
+
+    def rank(index: int) -> tuple[int, int, int]:
+        row = rows[index]
+        relevant = (
+            row["src_endpoint.ip"] in finding_devices
+            or row["dst_endpoint.ip"] in finding_devices
+            or _text(row.get("service.name")).lower() in ot_services
+        )
+        volume = (row.get("orig_bytes") or 0) + (row.get("resp_bytes") or 0)
+        return (0 if relevant else 1, -volume, index)
+
+    keep = sorted(sorted(range(len(rows)), key=rank)[:cap])
+    return [rows[index] for index in keep]
+
+
+def _busiest(rows: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """Keep the ``cap`` paths with the most connections, in their original order."""
+    keep = sorted(sorted(range(len(rows)), key=lambda index: (-int(rows[index].get("count") or 0), index))[:cap])
+    return [rows[index] for index in keep]
+
+
 def build_elevadr_report(
     *,
     source_filename: str,
@@ -170,6 +263,7 @@ def build_elevadr_report(
 ) -> dict[str, Any]:
     connections = sorted(list(getattr(context, "connections", []) or []), key=_connection_sort_key)
     module_results = _stable_module_results(module_results)
+    module_results, findings_limit = _limit_findings(module_results, _limit("ELEVADR_REPORT_MAX_FINDINGS_MB", DEFAULT_MAX_FINDINGS_MB))
     module_errors = sorted((dict(row) for row in (module_errors or [])), key=lambda row: (_text(row.get("moduleId")), _text(row.get("code")), _text(row.get("message")), _stable_json_key(row)))
     asset_by_ip = _asset_index(profile)
     segment_roles = _segment_role_index(profile)
@@ -247,6 +341,10 @@ def build_elevadr_report(
                     if service:
                         risk_services[severity].add(str(service))
 
+    limits: dict[str, dict[str, int]] = {}  # lists that were limited, reported in the provenance
+    if findings_limit:
+        limits["findings"] = findings_limit
+    finding_devices = {str(device) for finding in module_findings for device in (finding.get("devices") or []) if device}
     known_services = [
         {"name": name, "port": port, "count": count}
         for (name, port), count in sorted(service_counts.items(), key=lambda item: (-item[1], item[0][0]))
@@ -258,15 +356,27 @@ def build_elevadr_report(
     ot_devices: list[dict[str, Any]] = []
     it_devices: list[dict[str, Any]] = []
     edge_devices: list[dict[str, Any]] = []
-    for ip in sorted(hosts):
-        asset = asset_by_ip.get(ip)
-        device = _device(ip, asset, host_incoming[ip], host_outgoing[ip], segment_roles)
-        if device["is_edge"]:
-            edge_devices.append(device)
-        elif device["is_ot"]:
-            ot_devices.append(device)
-        else:
-            it_devices.append(device)
+    host_class = {ip: ("edge" if _public(ip) else "ot" if _is_ot_asset(asset_by_ip.get(ip), segment_roles) else "it") for ip in hosts}
+    class_totals = Counter(host_class.values())
+    listed_hosts = sorted(hosts)
+    max_devices = _limit("ELEVADR_REPORT_MAX_DEVICES", DEFAULT_MAX_DEVICES)
+    if max_devices and len(listed_hosts) > max_devices:
+        listed_hosts = sorted(
+            sorted(
+                hosts,
+                key=lambda ip: (
+                    0 if ip in finding_devices else 1,
+                    0 if host_class[ip] == "ot" else 1,
+                    0 if ip in asset_by_ip else 1,
+                    -(len(host_incoming[ip]) + len(host_outgoing[ip])),
+                    ip,
+                ),
+            )[:max_devices]
+        )
+        limits["devices"] = {"total": len(hosts), "listed": len(listed_hosts)}
+    for ip in listed_hosts:
+        device = _device(ip, asset_by_ip.get(ip), host_incoming[ip], host_outgoing[ip], segment_roles)
+        {"edge": edge_devices, "ot": ot_devices, "it": it_devices}[host_class[ip]].append(device)
 
     cross_lines = [
         {"src_endpoint.ip": src, "dst_endpoint.ip": dst, "dst_endpoint.port": port, "service.name": service, "count": count}
@@ -276,17 +386,30 @@ def build_elevadr_report(
         {"src_endpoint.ip": src, "dst_endpoint.ip": dst, "dst_endpoint.port": port, "service.name": service, "count": count}
         for (src, dst, port, service), count in sorted(outbound_counts.items())
     ]
+    total_cross_paths, total_outbound_paths = len(cross_lines), len(suspicious)
+    max_paths = _limit("ELEVADR_REPORT_MAX_PATHS", DEFAULT_MAX_PATHS)
+    if max_paths and total_cross_paths > max_paths:
+        cross_lines = _busiest(cross_lines, max_paths)
+        limits["cross_segment_paths"] = {"total": total_cross_paths, "listed": len(cross_lines)}
+    if max_paths and total_outbound_paths > max_paths:
+        suspicious = _busiest(suspicious, max_paths)
+        limits["outbound_paths"] = {"total": total_outbound_paths, "listed": len(suspicious)}
 
     successful = sum(1 for row in report_connections if row["success"])
     unsuccessful = len(report_connections) - successful
+    total_connections = len(report_connections)
+    max_connections = _limit("ELEVADR_REPORT_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)
+    if max_connections and total_connections > max_connections:
+        report_connections = _most_relevant_connections(report_connections, finding_devices, ot_service_names, max_connections)
+        limits["connections"] = {"total": total_connections, "listed": len(report_connections)}
     report_id = f"elevadr-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
 
-    return {
+    report = {
         "report_version": "2.0.0",
         "report_id": report_id,
         "executive_summary": {
             "analysis_summary": f"Analyzed {source_filename} with {len(module_results)} detector modules and produced {len(module_findings)} detector finding(s).",
-            "device_summary": f"Observed {len(hosts)} host(s), including {len(ot_devices)} OT-classified host(s).",
+            "device_summary": f"Observed {len(hosts)} host(s), including {class_totals['ot']} OT-classified host(s).",
             "service_summary": f"Observed {len(observed_service_names)} distinct service name(s) across {len(connections)} connection record(s).",
         },
         "modules": {
@@ -298,10 +421,10 @@ def build_elevadr_report(
             },
             "device_panel": {
                 "hosts": len(hosts),
-                "ot_hosts": len(ot_devices),
-                "it_hosts": len(it_devices),
-                "edge_hosts": len(edge_devices),
-                "ot_cross_segment": len(cross_lines),
+                "ot_hosts": class_totals["ot"],
+                "it_hosts": class_totals["it"],
+                "edge_hosts": class_totals["edge"],
+                "ot_cross_segment": total_cross_paths,
             },
             "service_risk_breakdown_panel": {
                 "risk_category_counts": {key: len(risk_services[key]) for key in sorted(risk_services)},
@@ -356,3 +479,7 @@ def build_elevadr_report(
             "detection_context_snapshot": _stable_json_value(profile),
         },
     }
+    if limits:
+        # Say plainly that some lists are partial; totals, counts and detector results cover the whole capture.
+        report["arch_insights"]["analysis_provenance"]["report_limits"] = limits
+    return report

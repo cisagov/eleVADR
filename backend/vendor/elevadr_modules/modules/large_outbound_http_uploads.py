@@ -6,6 +6,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_dict_segment
 
 MIB = 1024 * 1024
 DEFAULT_MIN_UPLOAD_BYTES = 10 * MIB
@@ -271,23 +272,16 @@ def _segments(metadata: dict[str, Any]) -> list[dict[str, Any]]:
     return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
 
 
+def _segment_cidr(segment: dict[str, Any]) -> str | None:
+    return _text(segment.get("cidr") or segment.get("subnet"))
+
+
 def _segment_for_ip(value: str, segments: list[dict[str, Any]]) -> dict[str, Any] | None:
     try:
         ip = ipaddress.ip_address(value)
     except (ValueError, TypeError):
         return None
-    matches: list[tuple[int, dict[str, Any]]] = []
-    for segment in segments:
-        cidr = _text(segment.get("cidr") or segment.get("subnet"))
-        if not cidr:
-            continue
-        try:
-            network = ipaddress.ip_network(cidr, strict=False)
-        except ValueError:
-            continue
-        if ip.version == network.version and ip in network:
-            matches.append((network.prefixlen, segment))
-    return max(matches, key=lambda item: item[0])[1] if matches else None
+    return most_specific_dict_segment(segments, ip, _segment_cidr)
 
 
 def _segment_name(segment: dict[str, Any] | None) -> str | None:

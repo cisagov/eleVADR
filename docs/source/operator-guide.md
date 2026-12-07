@@ -262,12 +262,81 @@ network.
   missing port, protocol or service, an invalid value, or duplicates. Each choice shows its count. "Missing port" does
   not count ICMP and similar protocols, which have no ports. A row you edit stays listed even after the edit stops it
   matching, so you can finish typing; use **Refresh list** to drop the rows you have fixed. "Invalid port" lists ports that are present but outside
-  1 to 65535, including 0. A port of 0 on ICMP is not an error: the Zeek scan leaves the port blank for ICMP. The table notes how many rows are shown and has a
+  1 to 65535, including 0. A port of 0 on ICMP is not an error: the Zeek scan leaves the port blank for ICMP, and a saved Context that still has ICMP rows with port 0 is cleaned up when it loads. The table notes how many rows are shown and has a
   **Show all** button.
 - **Invalid values** are listed at the top of Complete Context, and again in the dialog that appears when a save is
   refused. Each entry names the segment, asset or other item, shows the value you entered, and has a button that
-  opens the tab where you fix it. Identical problems are grouped, so 30 segments with the same bad value appear as
+  opens the tab where you fix it. For communications, the button also applies the matching filter, so the table opens
+  showing only the entries with that problem (for example only the invalid ports). Identical problems are grouped, so 30 segments with the same bad value appear as
   one line followed by the first few segments. A profile cannot be saved while any invalid value remains.
+
+### Where Contexts are stored, and very large captures ###
+
+Saved Contexts are kept in your browser's IndexedDB, which can hold far more than the roughly 5 MB that browser local
+storage allows. A Context that carries tens of thousands of observed hosts is no longer a problem. The first time you
+start a version with this storage, Contexts saved in local storage are moved across and the old copy is removed once the
+move is confirmed. Contexts are saved in the background a moment after each change.
+
+- **If IndexedDB is not available** (for example some private-browsing modes, or a browser policy that blocks it),
+  eleVADR keeps using local storage as before. In that case the 5 MB limit applies and the behavior below applies too.
+- **If a background save fails,** the choose-Context dialog says so. Your Contexts stay available until the page is closed,
+  so export them or free disk space.
+- **Local-storage limit.** When Contexts are in local storage and a capture does not fit, saving keeps what fits (OT
+  devices first, then hosts with identified services, then the busiest; anything you added or edited is always kept) and
+  the dialog says how many were kept. Analyze always runs with the complete Context in memory, and if the Context could not
+  be saved at all a note says so afterwards. Edit still opens the Context as stored.
+- **Discovery limits.** To keep discovery fast and results small, a capture's Context lists at most 10,000 hosts and 2,000
+  subnets: OT devices first, then hosts with identified services, then the busiest. The report says how many were observed.
+  Detectors read the capture itself, so analysis covers everything in it.
+- **Freeing space.** Once saved Contexts grow large, the choose-Context dialog shows what each uses, with a **Remove
+  observed data** button beside each large Context. It removes the observed segments, hosts, infrastructure and
+  communications (entries still marked as coming from Zeek) and keeps everything you added or edited and all policy
+  settings; observed entries return the next time you analyze a capture with that Context. You can also delete a Context with
+  the × next to its name.
+- **More than one browser tab.** Each Context is saved separately, so the most recent save of a Context wins. A tab that was
+  already open does not see Contexts saved in another tab until you reload it.
+
+### Watching a long analysis ###
+
+Large captures can take a while, and a detector that is working through hundreds of thousands of connections reports
+nothing of its own. While one runs, the progress line under "Running detector modules N/total" shows which module it is,
+how long it has been on that module, and how many connections the capture holds, for example
+`polling_cadence_disruption · 42s on this module · 912,345 connections in the capture`. The time keeps counting up while
+the detector works. A module that takes longer than 30 seconds is also written to the server log with its name and the
+number of connections.
+
+A counter that keeps changing means the server is working. The line does not say how far through that module it is. Cancel
+takes effect when the current module finishes, so on a slow module it can take a moment.
+
+### Very large reports ###
+
+A flood or scan capture can involve hundreds of thousands of connections and tens of thousands of distinct hosts. The report
+for one such capture was about 77 MB, which is sent to the browser in a single response and held in memory by both ends, and
+it could fail to load with "Failed to fetch". To keep reports usable, these lists are limited when a capture exceeds them,
+keeping the most relevant entries first:
+
+- **Connections:** 20,000. Connections involving a host named in a finding, or an OT/ICS service, are kept first, then the
+  busiest by traffic volume, in their original time order.
+- **Hosts:** 5,000. Hosts named in findings come first, then OT hosts, then hosts in your asset inventory, then the busiest.
+- **Outbound and cross-segment paths:** 2,000 each, the ones with the most connections.
+- **Findings:** 8 MB of findings (a flood can make a module report thousands). The most severe are kept first, spread across
+  modules; each module still shows how many it produced. Change it with `ELEVADR_REPORT_MAX_FINDINGS_MB`.
+
+Totals, counts, summaries and detector coverage always cover the whole capture. When anything was limited, the Summary says so
+under "Review required", for example "20,000 of 186,742 connections · 5,000 of 90,001 hosts". The limits can be changed with
+the environment variables `ELEVADR_REPORT_MAX_CONNECTIONS`, `ELEVADR_REPORT_MAX_DEVICES` and `ELEVADR_REPORT_MAX_PATHS`
+(`0` removes a limit; a very large report may then fail to load).
+
+Large responses are also sent in pieces, so a browser that reads slowly is not cut off partway, and a response that does fail
+to send is written to the server log with its size. If the browser loses contact with the server while it is waiting for an
+analysis, it retries and then says what happened and where to look, instead of showing only "Failed to fetch".
+
+The "eleVADR backend" console window prints a line for every finished analysis with the report's size, and a warning when lists
+were limited (for example `Analysis … finished for capture.pcap: the report is 7.2 MB; long lists limited: connections 20,000 of
+186,742`). If a finished analysis still fails to load, that window is the first place to look: it shows that line, and any error
+if the server stopped. After installing an update, close both console windows ("eleVADR backend" and the frontend) and start the
+app again with `start_elevadr.bat`, then reload the page. The backend is not reloaded automatically, and an open browser tab
+keeps running the old page until it is reloaded.
 
 ## Reviewing results ##
 

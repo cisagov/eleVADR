@@ -7,6 +7,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 
 
 MAX_EVIDENCE_ROWS = 50
@@ -367,10 +368,7 @@ def _segment_for(address: str, segments: list[_Segment]) -> _Segment | None:
         ip_obj = ipaddress.ip_address(address)
     except ValueError:
         return None
-    matches = [segment for segment in segments if ip_obj.version == segment.network.version and ip_obj in segment.network]
-    if not matches:
-        return None
-    return max(matches, key=lambda segment: segment.network.prefixlen)
+    return most_specific_segment(segments, ip_obj)
 
 
 def _segment_name(address: str, segments: list[_Segment]) -> str:

@@ -66,3 +66,32 @@ describe("editing a communication's port while an invalid-port filter is on", ()
     expect(within(screen.getByLabelText("Show communications")).getByText(/invalid port.*\(1\)/)).toBeInTheDocument();
   });
 });
+
+describe("Go to from a validation error applies the matching filter", () => {
+  beforeEach(() => seed([0, 502, 0, 443, 0]));
+
+  it("opens Observed Communications showing only the entries with the invalid port", () => {
+    render(<DetectionConfiguration open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: /Complete Context/ }));
+    expect(screen.getByText(/Fix these first: 3 entries have an invalid value/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Go to Observed Communications/ }));
+    expect((screen.getByLabelText("Show communications") as HTMLSelectElement).value).toBe("bad-port");
+    expect(portBoxes().map((box) => box.value)).toEqual(["0", "0", "0"]);
+    expect(screen.getByText(/Showing 3 of 5 communications/)).toBeInTheDocument();
+  });
+
+  it("a duplicate problem opens the duplicates view", () => {
+    localStorage.clear();
+    const profile = createEmptyProfile();
+    profile.name = "Duplicates";
+    profile.communicationPairs = ["a", "b"].map((id) => ({
+      id, sourceIp: "10.0.0.1", destinationIp: "10.0.1.1", protocol: "tcp", service: "", destinationPort: 502,
+      source: "zeek", confidence: "low", reason: "", observedCount: 1,
+    })) as never;
+    saveProfile(profile);
+    render(<DetectionConfiguration open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: /Complete Context/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Go to Observed Communications \(filtered/ }));
+    expect((screen.getByLabelText("Show communications") as HTMLSelectElement).value).toBe("duplicate");
+  });
+});

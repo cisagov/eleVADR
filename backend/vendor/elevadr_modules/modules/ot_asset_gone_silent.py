@@ -8,6 +8,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 from elevadr_modules.modules._protocol_timing import OT_PROTOCOL_LOGS, protocol_poll_series
 
 
@@ -601,12 +602,8 @@ def _ot_identity(ip: str, segments: list[_Segment], inventory: dict[str, _Identi
     # Explicit segment classification is authoritative for zone identity.  Asset
     # labels such as "engineering workstation" are descriptive and must not turn
     # a host in an explicitly IT/non-control segment into an OT endpoint.
-    matching = [
-        segment for segment in segments
-        if addr.version == segment.network.version and addr in segment.network
-    ]
-    if matching:
-        segment = max(matching, key=lambda value: value.network.prefixlen)
+    segment = most_specific_segment(segments, addr)
+    if segment is not None:
         if _is_ot_role(segment.role):
             return _Identity(ip=ip, role=segment.role, source="segment", name=segment.name)
         return None

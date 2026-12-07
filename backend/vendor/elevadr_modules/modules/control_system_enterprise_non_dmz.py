@@ -7,6 +7,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 
 
 MAX_EVIDENCE_ROWS = 50
@@ -326,11 +327,7 @@ def _identity(
     except ValueError:
         address = None
     if address is not None:
-        best: _Segment | None = None
-        for segment in segments:
-            if address.version == segment.network.version and address in segment.network:
-                if best is None or segment.network.prefixlen > best.network.prefixlen:
-                    best = segment
+        best = most_specific_segment(segments, address)
         if best is not None:
             zone = _zone_from_role(best.role)
             if zone is not None:

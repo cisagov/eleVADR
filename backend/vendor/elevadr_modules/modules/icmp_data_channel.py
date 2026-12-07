@@ -9,6 +9,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 
 
 DEFAULT_MIN_EVENTS = 12
@@ -396,10 +397,7 @@ def _segment_for_ip(value: str, segments: list[_Segment]) -> _Segment | None:
         address = ipaddress.ip_address(value)
     except ValueError:
         return None
-    for segment in segments:
-        if address in segment.network:
-            return segment
-    return None
+    return most_specific_segment(segments, address)
 
 
 def _segment_role(segment: _Segment | None) -> str:

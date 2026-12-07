@@ -6,6 +6,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_dict_segment
 
 MAX_EVIDENCE_FLOWS = 10
 
@@ -422,6 +423,10 @@ def _segments(metadata: dict[str, Any]) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
+def _segment_cidr(segment: dict[str, Any]) -> str | None:
+    return _first_text(segment, "cidr", "subnet", "network", "prefix")
+
+
 def _segment_for_ip(value: str | None, segments: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not value:
         return None
@@ -429,18 +434,7 @@ def _segment_for_ip(value: str | None, segments: list[dict[str, Any]]) -> dict[s
         addr = ip_address(value)
     except ValueError:
         return None
-    matches: list[tuple[int, dict[str, Any]]] = []
-    for segment in segments:
-        cidr = _first_text(segment, "cidr", "subnet", "network", "prefix")
-        if not cidr:
-            continue
-        try:
-            network = ip_network(cidr, strict=False)
-        except ValueError:
-            continue
-        if addr in network:
-            matches.append((network.prefixlen, segment))
-    return max(matches, key=lambda item: item[0])[1] if matches else None
+    return most_specific_dict_segment(segments, addr, _segment_cidr)
 
 
 def _segment_name(segment: dict[str, Any] | None) -> str | None:

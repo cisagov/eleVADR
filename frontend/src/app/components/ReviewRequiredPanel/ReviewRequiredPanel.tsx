@@ -64,6 +64,27 @@ export function observedOtProtocols(report: ElevadrReport): ObservedProtocol[] {
   return [...byName.values()].sort((a, b) => b.connections - a.connections);
 }
 
+const LIMIT_LABELS: Record<string, string> = {
+  findings: "findings (most severe first)",
+  connections: "connections",
+  devices: "hosts",
+  outbound_paths: "outbound paths",
+  cross_segment_paths: "cross-segment paths",
+};
+
+/** Lists the report limited because the capture was very large, e.g. "5,000 of 90,001 hosts". Empty when none were. */
+export function reportLimitSummary(report: ElevadrReport): string[] {
+  const provenance = report.arch_insights?.analysis_provenance as Record<string, unknown> | undefined;
+  const limits = provenance?.report_limits as Record<string, { total?: number; listed?: number }> | undefined;
+  if (!limits || typeof limits !== "object") return [];
+  return Object.entries(limits)
+    .filter(([, value]) => Number(value?.total) > Number(value?.listed))
+    .map(
+      ([key, value]) =>
+        `${Number(value.listed).toLocaleString()} of ${Number(value.total).toLocaleString()} ${LIMIT_LABELS[key] ?? key.replace(/_/g, " ")}`,
+    );
+}
+
 interface Props {
   report: ElevadrReport;
   filters?: InvestigationFilter[];
@@ -82,85 +103,64 @@ const ReviewRequiredPanel: React.FC<Props> = ({
   );
   const coverage = coverageView(report);
 
+  const noTraffic = coverage?.insufficient.length;
+  const limited = reportLimitSummary(report);
+
   return (
     <section
       id="review-required"
       className="review-required"
       aria-label="Review required"
     >
-      <h3>Review required: this report is a starting point, not a verdict</h3>
       <p className="review-required-lead">
-        These results come from one passive capture and a set of detectors. They
-        are indicators to check against what you expect on your network. They
-        are not a security score. A report with no findings does not mean the
-        network is secure, and a finding does not by itself mean something is
-        wrong. Treat anything you did not expect as something to look into.
+        <strong>Review required:</strong> a starting point, not a verdict.
+        Check these results against what you expect on your network.
       </p>
-
-      <h4>OT/ICS protocols seen in this capture: was each one expected?</h4>
-      {protocols.length > 0 ? (
-        <table className="review-required-table">
-          <thead>
-            <tr>
-              <th>Protocol</th>
-              <th>Connections</th>
-              <th>Hosts involved</th>
-              <th>Ports</th>
-            </tr>
-          </thead>
-          <tbody>
-            {protocols.map((item) => (
-              <tr key={item.name}>
-                <td>
-                  <PivotValue
-                    filter={{ key: "service", value: item.name, label: "Service" }}
-                    filters={filters}
-                    onFilter={onFilter ?? (() => undefined)}
-                  >
-                    {item.name}
-                  </PivotValue>
-                </td>
-                <td>{item.connections.toLocaleString()}</td>
-                <td>{item.hosts ? item.hosts.toLocaleString() : "—"}</td>
-                <td>{item.ports.length ? item.ports.join(", ") : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p>
-          No OT/ICS protocols were identified in this capture. If you expected
-          some, check the capture point and the Zeek packages in use.
-        </p>
-      )}
-      <p className="review-required-note">
-        If a protocol here is one you do not use or did not expect, find out
-        which devices are producing it before relying on any other result.
-      </p>
-
-      <h4>Other things to check against your expectations</h4>
-      <ul>
-        <li>
-          {findingCount.toLocaleString()} detector finding
-          {findingCount === 1 ? "" : "s"}: open each one and decide whether the
-          behavior was expected. Some findings are leads that need
-          corroboration from other records.
-        </li>
-        {coverage && (
-          <li>
-            {coverage.insufficient.length.toLocaleString()} selected module
-            {coverage.insufficient.length === 1 ? "" : "s"} saw no relevant
-            traffic (see Detector Coverage). That is expected for protocols you
-            do not use. If it names one you do use, the capture may be missing
-            it.
-          </li>
+      <div className="review-required-cells">
+        <div>
+          <span>OT/ICS protocols seen: was each expected?</span>
+          {protocols.length > 0 ? (
+            protocols.map((item) => (
+              <strong key={item.name} className="review-required-protocol">
+                <PivotValue
+                  filter={{ key: "service", value: item.name, label: "Service" }}
+                  filters={filters}
+                  onFilter={onFilter ?? (() => undefined)}
+                >
+                  {item.name}
+                </PivotValue>
+                {` · ${item.connections.toLocaleString()} connection${item.connections === 1 ? "" : "s"}`}
+                {item.hosts ? ` · ${item.hosts.toLocaleString()} hosts` : ""}
+                {item.ports.length ? ` · port ${item.ports.join(", ")}` : ""}
+              </strong>
+            ))
+          ) : (
+            <strong>None identified (check the capture point if you expected some)</strong>
+          )}
+        </div>
+        <div>
+          <span>Detector findings</span>
+          <strong>
+            {findingCount.toLocaleString()} to review, each may need corroboration
+          </strong>
+        </div>
+        {limited.length > 0 && (
+          <div className="review-required-limits">
+            <span>This capture is very large, so some lists show only the most relevant entries</span>
+            <strong>
+              {limited.join(" · ")}. Totals, counts and detector results cover the whole capture.
+            </strong>
+          </div>
         )}
-        <li>
-          Only modules you selected were run. Enable any module you are even
-          remotely concerned about; a module for something you do not run will
-          simply report no relevant traffic.
-        </li>
-      </ul>
+        {coverage && (
+          <div>
+            <span>Selected modules with no relevant traffic</span>
+            <strong>
+              {(noTraffic ?? 0).toLocaleString()}, expected for protocols you do not use (see Detector Coverage)
+            </strong>
+          </div>
+        )}
+      </div>
     </section>
   );
 };

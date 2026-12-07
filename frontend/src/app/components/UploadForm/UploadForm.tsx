@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { ElevadrReport } from "../../types/Report";
 import { normalizeElevadrReport } from "../../utils/reportCompatibility";
+import { fetchWithRetry } from "../../utils/fetchRetry";
 import {
   activateProfile,
   createEmptyProfile,
@@ -17,8 +18,15 @@ import {
   loadActiveProfile,
   normalizeProfile,
   removeProfile,
-  saveProfile,
+  saveProfileWithinQuota,
+  describeStorageUsage,
+  describeTrim,
+  removeObservedDataFromStored,
+  storageUsage,
+  profileStorageMode,
+  storageLimitChars,
 } from "../DetectionConfiguration/profile";
+import { onStoreStatus, storeError } from "../DetectionConfiguration/profileStore";
 import { DetectionConfigurationProfile } from "../DetectionConfiguration/types";
 import { ALL_DETECTION_MODULES } from "../DetectionConfiguration/moduleCatalog";
 import {
@@ -134,6 +142,12 @@ const UploadForm: React.FC<UploadFormProps> = ({
       : stored[0]?.id || "";
   });
   const [profileListRevision, setProfileListRevision] = useState(0);
+  const [contextMessage, setContextMessage] = useState<string | null>(null);
+  // Shown after the dialog closes, so a Context that could not be fully stored is never silent.
+  const [saveNote, setSaveNote] = useState<string | null>(null);
+  // A failed background write to browser storage (Contexts stay available in memory until the page closes).
+  const [storeFault, setStoreFault] = useState<string | null>(() => storeError());
+  useEffect(() => onStoreStatus(() => setStoreFault(storeError())), []);
   const [contextDiscovery, setContextDiscovery] =
     useState<ZeekScanResult | null>(null);
   const [zeekEvidenceToken, setZeekEvidenceToken] = useState<string | null>(
@@ -266,6 +280,23 @@ const UploadForm: React.FC<UploadFormProps> = ({
       null,
     [profiles, selectedProfileId],
   );
+  // Warn before storage runs out, naming the Contexts that use the space.
+  const storageView = useMemo(() => {
+    void profileListRevision;
+    const usage = storageUsage();
+    return usage.usedChars > storageLimitChars() * 0.4
+      ? { text: describeStorageUsage(usage), large: usage.profiles.filter((p) => p.chars > 100_000) }
+      : null;
+  }, [profiles, profileListRevision]);
+  const removeObservedData = (id: string, name: string) => {
+    const result = removeObservedDataFromStored(id);
+    setProfileListRevision((value) => value + 1);
+    setContextMessage(
+      result
+        ? `Removed ${result.removed.toLocaleString()} observed entries from "${name}" and freed ${(result.freedChars / 1_000_000).toFixed(1)} MB. Entries you added or edited, and all policy settings, were kept. Observed entries come back when you analyze a capture with this Context.`
+        : `"${name}" was not found.`,
+    );
+  };
   const effectiveProfile: DetectionConfigurationProfile | null = useMemo(
     () =>
       selectedProfile && contextDiscovery
@@ -351,10 +382,19 @@ const UploadForm: React.FC<UploadFormProps> = ({
       cancelRequestedRef.current = false;
       for (;;) {
         await new Promise((resolve) => window.setTimeout(resolve, 650));
-        const statusResponse = await authenticatedFetch(statusUrl, {
-          method: "GET",
-          cache: "no-store",
-        });
+        // The result travels in this response and can be large, so a dropped connection is retried and, if it
+        // persists, explained, rather than shown as the browser's bare "Failed to fetch".
+        const statusResponse = await fetchWithRetry(
+          () =>
+            authenticatedFetch(statusUrl, {
+              method: "GET",
+              cache: "no-store",
+            }),
+          {
+            describe: "the capture's discovery progress or results",
+            isCanceled: () => cancelRequestedRef.current,
+          },
+        );
         const statusText = await statusResponse.text();
         let statusPayload: unknown;
         try {
@@ -509,10 +549,19 @@ const UploadForm: React.FC<UploadFormProps> = ({
       cancelRequestedRef.current = false;
       for (;;) {
         await new Promise((resolve) => window.setTimeout(resolve, 650));
-        const statusResponse = await authenticatedFetch(statusUrl, {
-          method: "GET",
-          cache: "no-store",
-        });
+        // The result travels in this response and can be large, so a dropped connection is retried and, if it
+        // persists, explained, rather than shown as the browser's bare "Failed to fetch".
+        const statusResponse = await fetchWithRetry(
+          () =>
+            authenticatedFetch(statusUrl, {
+              method: "GET",
+              cache: "no-store",
+            }),
+          {
+            describe: "the analysis progress or the finished report",
+            isCanceled: () => cancelRequestedRef.current,
+          },
+        );
         const statusText = await statusResponse.text();
         let statusPayload: unknown;
         try {
@@ -724,6 +773,7 @@ const UploadForm: React.FC<UploadFormProps> = ({
     inputRef.current?.click();
   };
   const closeContextDialog = () => {
+    setContextMessage(null);
     setContextDialogOpen(false);
     setPendingPcap(null);
     setContextDiscovery(null);
@@ -732,22 +782,38 @@ const UploadForm: React.FC<UploadFormProps> = ({
     setSelectedFileName(null);
     setSelectedFileKind(null);
   };
-  const materializeSelectedProfile =
-    (): DetectionConfigurationProfile | null => {
-      if (!effectiveProfile) return null;
-      const saved = saveProfile(normalizeProfile(effectiveProfile));
-      activateProfile(saved.id);
-      setProfileListRevision((value) => value + 1);
-      return saved;
-    };
+  /** Saves the selected Context with this capture's observations. `note` says so when it did not all fit. */
+  const materializeSelectedProfile = (): {
+    profile: DetectionConfigurationProfile;
+    note: string | null;
+  } | null => {
+    if (!effectiveProfile) return null;
+    const { profile: saved, trimmed } = saveProfileWithinQuota(
+      normalizeProfile(effectiveProfile),
+    );
+    const note = trimmed ? describeTrim(trimmed) : null;
+    setContextMessage(note);
+    activateProfile(saved.id);
+    setProfileListRevision((value) => value + 1);
+    return { profile: saved, note };
+  };
 
   const startAnalysis = () => {
     if (!pendingPcap) return;
-    const profile = materializeSelectedProfile();
-    if (!profile) {
+    let storageNote: string | null;
+    if (!effectiveProfile) {
       setError("Create or select a Context before analyzing the PCAP.");
       return;
     }
+    try {
+      storageNote = materializeSelectedProfile()?.note ?? null;
+    } catch (error) {
+      // The analysis needs the Context in memory, not in storage. Run it anyway and say what was not kept.
+      storageNote = `The Context could not be saved, so this capture's observations were not stored. The analysis ran with them. ${error instanceof Error ? error.message : String(error)}`;
+    }
+    // Analyze with the complete Context even when only part of it fit in storage.
+    const analysisProfile = normalizeProfile(effectiveProfile);
+    setSaveNote(storageNote);
     const file = pendingPcap;
     const evidenceToken = zeekEvidenceToken;
     const evidencePcapSha256 = zeekEvidencePcapSha256;
@@ -757,7 +823,7 @@ const UploadForm: React.FC<UploadFormProps> = ({
     setContextDiscovery(null);
     void analyzePcap(
       file,
-      profile,
+      analysisProfile,
       evidenceToken,
       evidencePcapSha256,
       captureId,
@@ -778,10 +844,17 @@ const UploadForm: React.FC<UploadFormProps> = ({
     const populated = contextDiscovery
       ? mergeScanIntoProfile(empty, contextDiscovery)
       : empty;
-    const created = saveProfile(populated);
-    setSelectedProfileId(created.id);
-    setProfileListRevision((value) => value + 1);
-    onOpenDetectionContext?.();
+    try {
+      const { profile: created, trimmed } = saveProfileWithinQuota(populated);
+      setSelectedProfileId(created.id);
+      setProfileListRevision((value) => value + 1);
+      setContextMessage(trimmed ? describeTrim(trimmed) : null);
+      onOpenDetectionContext?.();
+    } catch (error) {
+      setContextMessage(
+        `The Context could not be created: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   };
 
   const deleteSelectedDetectionContext = () => {
@@ -794,8 +867,26 @@ const UploadForm: React.FC<UploadFormProps> = ({
   };
 
   const editSelectedDetectionContext = () => {
-    const profile = materializeSelectedProfile();
-    if (!profile) {
+    let saved: ReturnType<typeof materializeSelectedProfile>;
+    try {
+      saved = materializeSelectedProfile();
+    } catch (error) {
+      // The save of this capture's new observations failed (storage full). Still open the Context as it is stored, so
+      // it can be edited and cleaned up, and say why the new observations were not added.
+      if (selectedProfile) {
+        activateProfile(selectedProfile.id);
+        setContextMessage(
+          `Opened without this capture's new observations, because they could not be saved: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        onOpenDetectionContext?.();
+      } else {
+        setContextMessage(
+          `The Context could not be opened for editing: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return;
+    }
+    if (!saved) {
       createNewDetectionContext();
       return;
     }
@@ -1039,6 +1130,15 @@ const UploadForm: React.FC<UploadFormProps> = ({
           document.body,
         )}
 
+      {saveNote && (
+        <div className="analysis-module-note" role="status">
+          {saveNote}{" "}
+          <button type="button" className="context-storage-action" onClick={() => setSaveNote(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="error-container" role="alert">
           <p className="error-text">Unable to open file</p>
@@ -1142,17 +1242,13 @@ const UploadForm: React.FC<UploadFormProps> = ({
                     <select
                       value={selectedProfile?.id || ""}
                       onChange={(e) => {
-                        if (e.target.value === "__new__") {
-                          createNewDetectionContext();
-                          return;
-                        }
                         setSelectedProfileId(e.target.value);
                         activateProfile(e.target.value);
                       }}
                     >
                       {!profiles.length && (
                         <option value="" disabled>
-                          Select or create a Context
+                          No saved Context: use the + button
                         </option>
                       )}
                       {profiles.map((profile) => (
@@ -1160,8 +1256,19 @@ const UploadForm: React.FC<UploadFormProps> = ({
                           {profile.name}
                         </option>
                       ))}
-                      <option value="__new__">+ New Context</option>
                     </select>
+                    <button
+                      type="button"
+                      className="context-profile-new"
+                      onClick={createNewDetectionContext}
+                      aria-label="New Context"
+                      title="New Context, prepopulated with observations from this PCAP"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12 5v14" />
+                        <path d="M5 12h14" />
+                      </svg>
+                    </button>
                     {selectedProfile && (
                       <button
                         type="button"
@@ -1176,6 +1283,44 @@ const UploadForm: React.FC<UploadFormProps> = ({
                   </div>
                 </div>
               </div>
+              {contextMessage && (
+                <div className="analysis-module-note" role="alert">
+                  {contextMessage}
+                </div>
+              )}
+              {storeFault && (
+                <div className="analysis-module-note" role="alert">
+                  {storeFault}
+                </div>
+              )}
+              {storageView && (
+                <div className="analysis-module-note">
+                  {storageView.text}{" "}
+                  {profileStorageMode() === "indexeddb"
+                    ? "Very large Contexts slow the app down. "
+                    : "Saving is blocked once it is full. "}
+                  Free space by removing the observed data from a Context (your own entries and policy settings are
+                  kept), or delete Contexts you no longer need with the {"\u00d7"} next to the Context name.
+                  {storageView.large.length > 0 && (
+                    <ul className="context-storage-list">
+                      {storageView.large.map((item) => (
+                        <li key={item.id}>
+                          <span>
+                            "{item.name}" {(item.chars / 1_000_000).toFixed(1)} MB
+                          </span>
+                          <button
+                            type="button"
+                            className="context-storage-action"
+                            onClick={() => removeObservedData(item.id, item.name)}
+                          >
+                            Remove observed data
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
               {effectiveProfile ? (
                 <div className="analysis-module-note">
                   <strong>{effectiveProfile.name}</strong> ·{" "}
@@ -1188,9 +1333,9 @@ const UploadForm: React.FC<UploadFormProps> = ({
                 </div>
               ) : (
                 <div className="analysis-module-note">
-                  <strong>No saved Context.</strong> Choose{" "}
-                  <em>+ New Context</em> to create one prepopulated with
-                  observations from this PCAP.
+                  <strong>No saved Context.</strong> Click the{" "}
+                  <em>+ (New Context)</em> button next to the list to create
+                  one prepopulated with observations from this PCAP.
                 </div>
               )}
               <div className="analysis-module-actions">

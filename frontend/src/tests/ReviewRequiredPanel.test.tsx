@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import "@testing-library/jest-dom";
 import ReviewRequiredPanel, {
   observedOtProtocols,
+  reportLimitSummary,
 } from "../app/components/ReviewRequiredPanel/ReviewRequiredPanel";
 import { createMockReport } from "./reportFactory";
 
@@ -45,14 +46,35 @@ describe("review required panel", () => {
     expect(bacnet.ports).toEqual([47808]);
   });
 
-  it("asks the user whether each observed protocol was expected and states it is not a verdict", () => {
+  it("asks whether each observed protocol was expected, in a short bar, and states it is not a verdict", () => {
     render(<ReviewRequiredPanel report={reportWithBacnet()} />);
-    expect(screen.getByText(/this report is a starting point, not a verdict/i)).toBeInTheDocument();
-    expect(screen.getByText(/They\s+are not a security score/i)).toBeInTheDocument();
-    expect(screen.getByText(/was each one expected\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/a starting point, not a verdict/i)).toBeInTheDocument();
+    expect(screen.getByText(/OT\/ICS protocols seen: was each expected\?/)).toBeInTheDocument();
     expect(screen.getByText("bacnet")).toBeInTheDocument();
-    expect(screen.getByText(/you do not use or did not expect/i)).toBeInTheDocument();
-    expect(screen.getByText(/Enable any module you are even\s+remotely concerned about/i)).toBeInTheDocument();
+    expect(screen.getByText(/12 connections · 3 hosts · port 47808/)).toBeInTheDocument();
+    expect(screen.getByText("modbus")).toBeInTheDocument();
+    expect(screen.getByText(/4 connections · 2 hosts · port 502/)).toBeInTheDocument();
+    expect(screen.getByText("Detector findings")).toBeInTheDocument();
+  });
+
+  it("is brief: the whole section stays under 60 words", () => {
+    const { container } = render(<ReviewRequiredPanel report={reportWithBacnet()} />);
+    const words = (container.textContent || "").trim().split(/\s+/).length;
+    expect(words).toBeLessThan(60);
+  });
+
+  it("shows the no-relevant-traffic count only when the report has coverage data", () => {
+    const withCoverage = reportWithBacnet();
+    withCoverage.arch_insights = {
+      ...withCoverage.arch_insights,
+      coverage_summary: { modules_completed: 3, sufficient_inputs_over_completed: "2/3", fired_over_completed: "1/3" },
+      detector_results: [{ module_id: "x", coverage: { status: "insufficient_inputs", inputs_missing: ["ssl"] } }],
+    };
+    const { unmount } = render(<ReviewRequiredPanel report={withCoverage} />);
+    expect(screen.getByText("Selected modules with no relevant traffic")).toBeInTheDocument();
+    unmount();
+    render(<ReviewRequiredPanel report={reportWithBacnet()} />);
+    expect(screen.queryByText("Selected modules with no relevant traffic")).not.toBeInTheDocument();
   });
 
   it("still prompts review, and flags a possible capture gap, when no OT protocol was seen", () => {
@@ -60,7 +82,30 @@ describe("review required panel", () => {
     report.modules.service_count_panel.service_connections_count.known_services = [];
     report.modules.connection_success_panel.connections = [] as never;
     render(<ReviewRequiredPanel report={report} />);
-    expect(screen.getByText(/No OT\/ICS protocols were identified in this capture/)).toBeInTheDocument();
+    expect(screen.getByText(/None identified/)).toBeInTheDocument();
     expect(screen.getByText(/check the capture point/)).toBeInTheDocument();
+  });
+
+  it("says so when the report limited its long lists, and stays silent otherwise", () => {
+    const plain = reportWithBacnet();
+    expect(reportLimitSummary(plain)).toEqual([]);
+    render(<ReviewRequiredPanel report={plain} />);
+    expect(screen.queryByText(/some lists show only the most relevant entries/)).not.toBeInTheDocument();
+
+    const limited = reportWithBacnet();
+    limited.arch_insights = {
+      ...limited.arch_insights,
+      analysis_provenance: {
+        report_limits: {
+          connections: { total: 186742, listed: 20000 },
+          devices: { total: 90001, listed: 5000 },
+          outbound_paths: { total: 10, listed: 10 },
+        },
+      },
+    };
+    expect(reportLimitSummary(limited)).toEqual(["20,000 of 186,742 connections", "5,000 of 90,001 hosts"]);
+    const { container } = render(<ReviewRequiredPanel report={limited} />);
+    expect(container.textContent).toContain("20,000 of 186,742 connections · 5,000 of 90,001 hosts");
+    expect(container.textContent).toContain("Totals, counts and detector results cover the whole capture");
   });
 });

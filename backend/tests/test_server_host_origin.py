@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import http.client
 import io
+import socket
 import threading
+import time
 import types
 from http.server import ThreadingHTTPServer
 
@@ -164,3 +166,138 @@ def test_real_server_blocks_rebinding_and_forged_posts_but_serves_the_app() -> N
 def test_anonymous_mode_warning_is_explicit() -> None:
     text = server._ANONYMOUS_MODE_WARNING
     assert "authentication is disabled" in text and "full access" in text
+
+
+# ---- refusals must not leave the client's request body unread ------------------------------------------
+# A refusal sent (and the connection closed) while the body is still unread can make the client see a connection
+# reset instead of the reply on some systems, notably Windows (WinError 10053).
+
+def _refuse(body: bytes, declared: int | None = None):
+    handler = object.__new__(server.Handler)
+    handler.raw_requestline = b"POST /auth/login HTTP/1.1\r\n"
+    length = len(body) if declared is None else declared
+    head = f"Host: 127.0.0.1:8765\r\nOrigin: https://evil.example\r\nContent-Length: {length}\r\n\r\n"
+    handler.rfile = io.BytesIO(head.encode() + body)
+    handler.wfile = io.BytesIO()
+    handler.client_address = ("127.0.0.1", 0)
+    handler.server = types.SimpleNamespace()
+    handler.log_message = lambda *a, **k: None  # type: ignore[method-assign]
+    return handler, handler.parse_request()
+
+
+def test_a_refused_request_has_its_small_body_read_and_dropped_after_the_reply() -> None:
+    handler, accepted = _refuse(b'{"user":"x"}')
+    assert accepted is False
+    assert handler.wfile.getvalue().startswith(b"HTTP/1.")  # the refusal was written
+    assert b"403" in handler.wfile.getvalue().split(b"\r\n", 1)[0]
+    assert handler.rfile.read() == b""  # nothing left unread
+
+
+def test_a_refused_request_with_a_huge_declared_body_is_not_drained() -> None:
+    body = b"x" * 1000
+    handler, accepted = _refuse(body, declared=10 * 1024 * 1024)
+    assert accepted is False
+    assert b"403" in handler.wfile.getvalue().split(b"\r\n", 1)[0]
+    assert handler.rfile.read() == body  # untouched: a refusal never reads a large upload
+
+
+def test_a_rejected_host_drains_the_body_too() -> None:
+    handler = object.__new__(server.Handler)
+    handler.raw_requestline = b"POST /auth/login HTTP/1.1\r\n"
+    handler.rfile = io.BytesIO(b"Host: rebind.example\r\nContent-Length: 2\r\n\r\n{}")
+    handler.wfile = io.BytesIO()
+    handler.client_address = ("127.0.0.1", 0)
+    handler.server = types.SimpleNamespace()
+    handler.log_message = lambda *a, **k: None  # type: ignore[method-assign]
+    assert handler.parse_request() is False
+    assert handler.rfile.read() == b""
+
+
+def _serve():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def _read_response(client: socket.socket) -> bytes:
+    """Read one complete HTTP response (headers plus Content-Length bytes), which may arrive in several pieces."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = client.recv(4096)
+        if not chunk:
+            return data
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value.strip())
+    while len(body) < length:
+        chunk = client.recv(4096)
+        if not chunk:
+            break
+        body += chunk
+    return head + b"\r\n\r\n" + body
+
+
+def test_a_refusal_is_answered_at_once_and_ends_in_a_clean_close_even_if_the_body_arrives_late() -> None:
+    """A guard against stalls and stray data around the drain. (The reset itself only happens on some systems.)"""
+    httpd = _serve()
+    port = httpd.server_address[1]
+    outcomes = []
+    try:
+        for _ in range(20):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+                client.sendall(
+                    (
+                        f"POST /auth/login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n"
+                        "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n"
+                    ).encode()
+                )
+                started = time.monotonic()
+                reply = _read_response(client)  # the whole refusal arrives before any body is sent
+                answered_in = time.monotonic() - started
+                time.sleep(0.05)
+                client.sendall(b"{}")
+                try:
+                    ending = "clean close" if client.recv(4096) == b"" else "unexpected data"
+                except OSError as exc:
+                    ending = type(exc).__name__
+                outcomes.append((reply.split(b" ", 2)[1], ending, answered_in < 1.0))
+    finally:
+        httpd.shutdown()
+    assert set(outcomes) == {(b"403", "clean close", True)}, sorted(set(outcomes))
+
+
+def test_a_client_that_never_sends_its_body_still_gets_the_refusal_immediately(monkeypatch) -> None:
+    monkeypatch.setattr(server.Handler, "timeout", 1)
+    httpd = _serve()
+    port = httpd.server_address[1]
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            client.sendall(
+                f"POST /auth/login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Length: 50\r\n\r\n".encode()
+            )
+            started = time.monotonic()
+            reply = _read_response(client)  # headers and body can arrive in separate pieces
+            assert b" 403 " in reply.split(b"\r\n", 1)[0]
+            assert time.monotonic() - started < 0.5  # not held up waiting for the missing body
+            client.settimeout(5)
+            assert client.recv(4096) == b""  # and the server gives up on the body and closes after its timeout
+    finally:
+        httpd.shutdown()
+
+
+def test_a_handler_that_already_read_its_body_is_not_drained_again(monkeypatch) -> None:
+    """The answer to a request the handler consumed must not wait for bytes that will never come."""
+    monkeypatch.setattr(server, "_AUTH_SERVICE", None)
+    httpd = _serve()
+    port = httpd.server_address[1]
+    try:
+        status = _request(
+            port, "POST", "/analysis", {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"}, b"{}"
+        )[0]
+        assert status in {200, 400, 401, 403, 404, 422, 503}  # answered; the point is that it did not hang
+    finally:
+        httpd.shutdown()

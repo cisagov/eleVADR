@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import uuid
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -62,6 +63,13 @@ def _port(value: Any) -> int | None:
         return None
 
 
+# A flood or scan can involve hundreds of thousands of hosts. The Context lists the most informative ones and says
+# how many it left out; detectors read the capture itself, so analysis is not limited by these caps.
+MAX_DISCOVERY_ASSETS = 10_000
+MAX_DISCOVERY_SEGMENTS = 2_000
+
+
+@lru_cache(maxsize=1 << 20)
 def _private24(value: str) -> str | None:
     try:
         address = ipaddress.ip_address(value)
@@ -73,6 +81,7 @@ def _private24(value: str) -> str | None:
     return str(network)
 
 
+@lru_cache(maxsize=1 << 20)
 def _is_ipv6(value: str) -> bool:
     try:
         return ipaddress.ip_address(value).version == 6
@@ -199,6 +208,7 @@ def build_context_discovery_from_zeek(
                     observe_host(ip, mac=mac)
 
     assets: list[dict[str, Any]] = []
+    assets_by_subnet: dict[str, list[dict[str, Any]]] = defaultdict(list)
     subnet_host_counts: dict[str, dict[str, int]] = defaultdict(lambda: {"count": 0, "ot": 0})
     for ip, item in sorted(hosts.items()):
         ot_score = int(item["ot_score"])
@@ -215,13 +225,14 @@ def build_context_discovery_from_zeek(
         assets.append(record)
         subnet = _private24(ip)
         if subnet:
+            assets_by_subnet[subnet].append(record)
             subnet_host_counts[subnet]["count"] += 1
             if ot_score >= 3:
                 subnet_host_counts[subnet]["ot"] += 1
 
     segments: list[dict[str, Any]] = []
     for cidr, evidence in sorted(subnet_host_counts.items()):
-        related = [asset for asset in assets if _private24(asset["ip"]) == cidr]
+        related = assets_by_subnet.get(cidr, [])
         ot_protocols = sorted({service for asset in related for service in asset["services"] if any(token in service.lower() for token in OT_TOKENS)})
         likely_ot = evidence["ot"] > 0 or bool(ot_protocols)
         observed_dhcp = cidr in dhcp_subnets
@@ -237,6 +248,23 @@ def build_context_discovery_from_zeek(
             "reason": f"{evidence['ot']} observed host(s) in this subnet used OT/ICS protocol evidence" + (f" ({', '.join(ot_protocols)})." if ot_protocols else ".") if likely_ot else ("Derived from observed private IPv4 addresses; DHCP activity was observed in this subnet." if observed_dhcp else "Derived from observed private IPv4 addresses; network role may need adjustment."),
             "observedCount": evidence["count"],
         })
+
+    warnings: list[str] = []
+    total_assets, total_segments = len(assets), len(segments)
+    if total_segments > MAX_DISCOVERY_SEGMENTS:
+        segments.sort(key=lambda seg: (seg["role"] != "ot", -int(seg["observedCount"]), seg["cidr"]))
+        segments = segments[:MAX_DISCOVERY_SEGMENTS]
+        warnings.append(
+            f"{total_segments:,} subnets were observed; the Context lists the {MAX_DISCOVERY_SEGMENTS:,} most informative (OT first, then the busiest). Detectors read the capture itself."
+        )
+    if total_assets > MAX_DISCOVERY_ASSETS:
+        def priority(asset: dict[str, Any]) -> tuple[int, int, int, str]:
+            return (0 if asset["role"] == "OT" else 1, -len(asset["services"]), -int(asset["observedCount"]), asset["ip"])
+        assets.sort(key=priority)
+        assets = assets[:MAX_DISCOVERY_ASSETS]
+        warnings.append(
+            f"{total_assets:,} hosts were observed; the Context lists the {MAX_DISCOVERY_ASSETS:,} most informative (OT devices, then hosts with identified services, then the busiest). Detectors read the capture itself."
+        )
 
     infrastructure = [
         {"id": str(uuid.uuid4()), "kind": kind, "value": value, "label": "", "source": "zeek",
@@ -258,7 +286,7 @@ def build_context_discovery_from_zeek(
         "segments": segments, "assets": assets, "infrastructure": infrastructure, "pairs": pairs,
         "filesScanned": len(log_types), "selectedFileCount": 1,
         "sourceLabel": source_filename, "fileNames": sorted(child.name for child in zeek_path.iterdir() if child.is_file())[:100],
-        "recordsParsed": sum(log_types.values()), "logTypes": log_types, "warnings": [],
+        "recordsParsed": sum(log_types.values()), "logTypes": log_types, "warnings": warnings,
         "dhcpAssignmentsObserved": dhcp_assignments, "ipv6AddressesObserved": len(ipv6_addresses), "logs": {},
     }
 

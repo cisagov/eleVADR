@@ -642,14 +642,25 @@ export function mergeScanIntoProfile(
   profile: DetectionConfigurationProfile,
   scan: ZeekScanResult,
 ): DetectionConfigurationProfile {
+  // Lookups are indexed by key. A linear search per incoming row made this quadratic, which froze the page
+  // for captures with tens of thousands of hosts. The first row with a given key still wins.
+  const indexRows = <T,>(rows: T[], key: (row: T) => string) => {
+    const index = new Map<string, number>();
+    rows.forEach((row, i) => {
+      const k = key(row);
+      if (!index.has(k)) index.set(k, i);
+    });
+    return index;
+  };
   const mergeSegments = [...profile.segments];
+  const segmentKey = (item: { cidr: string }) => item.cidr.trim().toLowerCase();
+  const segmentIndex = indexRows(mergeSegments, segmentKey);
   scan.segments.forEach((incoming) => {
-    const index = mergeSegments.findIndex(
-      (item) =>
-        item.cidr.trim().toLowerCase() === incoming.cidr.trim().toLowerCase(),
-    );
-    if (index < 0) mergeSegments.push(incoming);
-    else {
+    const index = segmentIndex.get(segmentKey(incoming)) ?? -1;
+    if (index < 0) {
+      segmentIndex.set(segmentKey(incoming), mergeSegments.length);
+      mergeSegments.push(incoming);
+    } else {
       const current = mergeSegments[index];
       const observedOtProtocols = [
         ...new Set([
@@ -692,13 +703,14 @@ export function mergeScanIntoProfile(
     }
   });
   const mergeAssets = [...profile.assets];
+  const assetKey = (item: { ip: string }) => item.ip.trim().toLowerCase();
+  const assetIndex = indexRows(mergeAssets, assetKey);
   scan.assets.forEach((incoming) => {
-    const index = mergeAssets.findIndex(
-      (item) =>
-        item.ip.trim().toLowerCase() === incoming.ip.trim().toLowerCase(),
-    );
-    if (index < 0) mergeAssets.push(incoming);
-    else {
+    const index = assetIndex.get(assetKey(incoming)) ?? -1;
+    if (index < 0) {
+      assetIndex.set(assetKey(incoming), mergeAssets.length);
+      mergeAssets.push(incoming);
+    } else {
       const current = mergeAssets[index];
       mergeAssets[index] = {
         ...current,
@@ -723,14 +735,15 @@ export function mergeScanIntoProfile(
     }
   });
   const mergeInfrastructure = [...profile.infrastructure];
+  const infraKey = (item: { kind: string; value: string }) =>
+    `${item.kind}|${item.value}`.toLowerCase();
+  const infraIndex = indexRows(mergeInfrastructure, infraKey);
   scan.infrastructure.forEach((incoming) => {
-    const index = mergeInfrastructure.findIndex(
-      (item) =>
-        `${item.kind}|${item.value}`.toLowerCase() ===
-        `${incoming.kind}|${incoming.value}`.toLowerCase(),
-    );
-    if (index < 0) mergeInfrastructure.push(incoming);
-    else {
+    const index = infraIndex.get(infraKey(incoming)) ?? -1;
+    if (index < 0) {
+      infraIndex.set(infraKey(incoming), mergeInfrastructure.length);
+      mergeInfrastructure.push(incoming);
+    } else {
       const current = mergeInfrastructure[index];
       mergeInfrastructure[index] = {
         ...current,

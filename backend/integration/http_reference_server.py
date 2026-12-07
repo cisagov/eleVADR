@@ -179,6 +179,13 @@ def _upload_deadline_seconds() -> float | None:
 # Authentication and user-management bodies are tiny; keep the unauthenticated
 # surface from buffering megabytes before a request is even validated.
 MAX_AUTH_JSON_BYTES = 64 * 1024
+# A refusal sent while the client is still uploading: the reply goes out first, then up to this much of the unread
+# body is read and dropped before the connection closes, so it is not closed with unread data (which can make some
+# systems, notably Windows, reset it before the client reads the reply). Bigger bodies are not drained: the
+# connection is simply closed after the reply.
+EARLY_REPLY_DRAIN_BYTES = 64 * 1024
+RESPONSE_WRITE_CHUNK_BYTES = 1024 * 1024
+LARGE_RESPONSE_LOG_BYTES = 1024 * 1024
 # Seconds a client may stay silent before its connection is dropped (slow-client defense).
 SOCKET_TIMEOUT_SECONDS = 30
 _SMALL_BODY_PATHS = frozenset(
@@ -617,6 +624,37 @@ def _raise_if_discovery_canceled(job_id: str) -> None:
         raise JobCancelled("Context discovery canceled by client")
 
 
+def _json_fallback(value: Any) -> Any:
+    """Make values the JSON encoder cannot handle (sets, datetimes, Paths, bytes) writable."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def _log_report_delivery(job_id: str, filename: str, report: dict[str, Any]) -> None:
+    """Write one line per finished analysis: how big the report is and which lists were limited.
+
+    The report is sent to the browser in one response, so its size is the first thing to check when a finished analysis
+    fails to load. Logged as a warning when lists were limited or the report is still very large, so it shows up in the
+    backend console window.
+    """
+    try:
+        size_mb = len(json.dumps(report, separators=(",", ":"), default=_json_fallback)) / 1e6
+        limits = (report.get("arch_insights", {}).get("analysis_provenance", {}) or {}).get("report_limits") or {}
+        note = ""
+        if limits:
+            note = "; long lists limited: " + ", ".join(f"{k.replace('_', ' ')} {v['listed']:,} of {v['total']:,}" for k, v in limits.items())
+        message = "Analysis %s finished for %s: the report is %.1f MB%s"
+        if limits or size_mb >= 25:
+            logger.warning(message + ("; this is still very large for a browser" if size_mb >= 25 else ""), job_id, filename, size_mb, note)
+        else:
+            logger.info(message, job_id, filename, size_mb, note)
+    except Exception:  # a logging problem must never fail an analysis
+        logger.debug("Could not measure the report for %s", job_id, exc_info=True)
+
+
 def _run_analysis_job(
     job_id: str,
     temp_path: Path | None,
@@ -671,6 +709,7 @@ def _run_analysis_job(
             progress("preparing-analysis", 1, "Preparing PCAP analysis…", filename)
             report = analyze_pcap_to_report(temp_path, profile, source_filename=filename, progress=progress)
         _raise_if_analysis_canceled(job_id)
+        _log_report_delivery(job_id, filename, report)
         not_saved_reason: str | None = None
         if _REPORT_STORE is not None and owner_id and owner_username:
             try:
@@ -908,13 +947,16 @@ class Handler(BaseHTTPRequestHandler):
         """Reject requests whose Host or (for state-changing methods) Origin is not ours, before routing."""
         if not super().parse_request():
             return False
+        self._body_consumed = False
         if not _host_allowed(self.headers.get("Host")):
             self.send_error(403, "Request host is not allowed")
+            self._discard_request_body(give_up_above=EARLY_REPLY_DRAIN_BYTES)  # after the reply, before closing
             return False
         if self.command in _STATE_CHANGING_METHODS:
             origin = self.headers.get("Origin")
             if origin is not None and origin.strip().rstrip("/") not in _allowed_origins():
                 self.send_error(403, "Request origin is not allowed")
+                self._discard_request_body(give_up_above=EARLY_REPLY_DRAIN_BYTES)  # after the reply, before closing
                 return False
         return True
 
@@ -930,16 +972,25 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._discard_request_body()
 
-    def _discard_request_body(self) -> None:
+    def _discard_request_body(self, give_up_above: int | None = None) -> None:
         """Read and drop whatever the client is still sending, without storing it.
 
         If the server answers and closes while a browser is mid-upload, the browser often reports a network
         error instead of showing the answer. Draining keeps the refusal readable; nothing is kept in memory.
+        With ``give_up_above``, a body declared larger than that is not drained at all; the connection is closed
+        after the reply instead, so a refused request cannot make the server read a large upload.
         """
+        if getattr(self, "_body_consumed", False) or getattr(self, "rfile", None) is None:
+            return
+        self._body_consumed = True
         try:
-            remaining = min(int(self.headers.get("Content-Length", "0") or 0), MAX_PCAP_UPLOAD_BYTES)
+            declared = int(self.headers.get("Content-Length", "0") or 0)
         except (TypeError, ValueError):
             return
+        if give_up_above is not None and declared > give_up_above:
+            self.close_connection = True
+            return
+        remaining = min(declared, MAX_PCAP_UPLOAD_BYTES)
         try:
             while remaining > 0:
                 chunk = self.rfile.read(min(1024 * 1024, remaining))
@@ -984,7 +1035,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
     def _json(self, status: int, payload: Any, extra_headers: dict[str, str] | None = None) -> None:
-        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        try:
+            body = json.dumps(payload, separators=(",", ":"), default=_json_fallback).encode("utf-8")
+        except Exception:
+            # A value that cannot be written as JSON used to escape here and drop the connection, which the browser
+            # reports only as "Failed to fetch". Log the cause and send a readable error instead.
+            logger.exception("Could not write the JSON response for %s", self.path)
+            payload = {"error": "response_not_serializable", "message": "The server could not prepare this response. See the eleVADR backend console for details."}
+            status = 500
+            body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -992,7 +1051,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self._cors_headers()
         self.end_headers()
-        self.wfile.write(body)
+        self._write_body(body)
+
+    def _write_body(self, body: bytes) -> None:
+        """Send a response body in pieces, each with its own socket timeout.
+
+        ``sendall`` applies the socket timeout to the whole call, so one write of a large report (tens of MB) had to be
+        fully consumed within the 30-second limit. A browser that reads in bursts, or is busy for a moment, could be cut
+        off partway, which the browser reports as "Failed to fetch". Sending in pieces keeps the safeguard that matters:
+        a client that stops reading for the full timeout is still dropped.
+        """
+        view = memoryview(body)
+        sent = 0
+        try:
+            while sent < len(body):
+                end = min(sent + RESPONSE_WRITE_CHUNK_BYTES, len(body))
+                self.wfile.write(view[sent:end])
+                sent = end
+        except OSError as exc:
+            if len(body) >= LARGE_RESPONSE_LOG_BYTES:
+                logger.warning(
+                    "Sending a %.1f MB response for %s stopped after %.1f MB: %s",
+                    len(body) / 1e6, self.path, sent / 1e6, exc,
+                )
+            raise
 
     def _require_authenticated_request(self) -> bool:
         """Fail closed on protected APIs whenever authentication is enabled."""
@@ -1047,7 +1129,11 @@ class Handler(BaseHTTPRequestHandler):
         self.path = path.split("#", 1)[0]
         self._query = query.split("#", 1)[0]
         try:
-            getattr(self, f"_do_{verb}")()
+            try:
+                getattr(self, f"_do_{verb}")()
+            finally:
+                # Whatever was answered, do not leave the client's body unread when the connection closes.
+                self._discard_request_body(give_up_above=EARLY_REPLY_DRAIN_BYTES)
         except (BrokenPipeError, ConnectionError, TimeoutError):
             return  # the client went away; nothing to answer
         except (ValueError, UnicodeDecodeError) as exc:
@@ -1328,6 +1414,7 @@ class Handler(BaseHTTPRequestHandler):
     def _read_json(self) -> Any:
         limit = getattr(self, "_json_body_limit", MAX_JSON_REQUEST_BYTES)
         length = _validated_content_length(self.headers, limit, "JSON request")
+        self._body_consumed = True
         try:
             raw = self.rfile.read(length)
         except OSError as exc:  # includes socket timeouts from a stalled client
@@ -1344,6 +1431,7 @@ class Handler(BaseHTTPRequestHandler):
         if "multipart/form-data" not in content_type:
             raise ValueError("PCAP analysis requires multipart/form-data")
         length = _validated_content_length(self.headers, MAX_PCAP_UPLOAD_BYTES, "PCAP upload")
+        self._body_consumed = True
         parts = parse_multipart(
             self.rfile, length, content_type, file_dir=self._upload_dir(),
             file_fields=frozenset({"file"}), max_field_bytes=MAX_JSON_REQUEST_BYTES,
@@ -1384,6 +1472,7 @@ class Handler(BaseHTTPRequestHandler):
         if "multipart/form-data" not in content_type:
             raise ValueError("PCAP context discovery requires multipart/form-data")
         length = _validated_content_length(self.headers, MAX_PCAP_UPLOAD_BYTES, "PCAP upload")
+        self._body_consumed = True
         parts = parse_multipart(
             self.rfile, length, content_type, file_dir=self._upload_dir(),
             file_fields=frozenset({"file"}), max_field_bytes=1024 * 1024,
