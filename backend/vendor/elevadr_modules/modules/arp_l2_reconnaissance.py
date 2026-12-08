@@ -11,11 +11,17 @@ class ArpL2ReconnaissanceModule(AnalysisModule):
         for e in ev:by[e['sender']].append(e)
         fs=[]
         for src,rows in sorted(by.items()):
-            rows=sorted(rows,key=lambda x:x['ts'] if x['ts'] is not None else -1); best=[]
+            rows=sorted((x for x in rows if x['ts'] is not None and x['ts']==x['ts']),key=lambda x:x['ts']); best=[]; best_targets=0
+            # Sliding window over the time-ordered rows, with a running count of each target inside the window.
+            n=len(rows); counts={}; j=0
             for i,a in enumerate(rows):
-                if a['ts'] is None:continue
-                cur=[x for x in rows[i:] if x['ts'] is not None and x['ts']-a['ts']<=window]; targets={x['target'] for x in cur}
-                if len(targets)>=minimum and len(targets)>len({x['target'] for x in best}):best=cur
+                if j<i:j=i
+                while j<n and rows[j]['ts']-a['ts']<=window:
+                    counts[rows[j]['target']]=counts.get(rows[j]['target'],0)+1; j+=1
+                if len(counts)>=minimum and len(counts)>best_targets:best=rows[i:j]; best_targets=len(counts)
+                if j>i:
+                    t=a['target']; counts[t]-=1
+                    if not counts[t]:del counts[t]
             if best:
                 targets=sorted({x['target'] for x in best}); fs.append(Finding(title="ARP reconnaissance sweep observed",severity="medium",summary=f"{src} probed {len(targets)} distinct ARP targets within {window:g} seconds.",confidence="high",detection_basis="protocol_log",devices=[src,*targets[:5]],services=['arp'],flows=[x['raw'] for x in best[:10]],timestamps=[x['ts'] for x in best[:10]],tags=['arp','layer2','reconnaissance'],metadata={'distinct_targets':len(targets),'window_seconds':window,'minimum_targets':minimum,'targets':targets[:100]}))
         return ModuleResult(self.metadata.id,fs,{'arp_requests':len(ev),'sources':len(by),'findings':len(fs)},{'inspected_logs':['arp'],'notes':['ARP requests are treated as observations only; they do not alter asset authorization.']},[])
