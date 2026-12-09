@@ -291,6 +291,93 @@ def _parse_ascii_log(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     return rows, diagnostic
 
 
+# Fields that describe one side of a connection, as (originator, responder) pairs, under both the normalized
+# names and Zeek's own. Swapping a connection's direction swaps every pair.
+_DIRECTIONAL_FIELDS = (
+    ("source_ip", "destination_ip"),
+    ("source_port", "destination_port"),
+    ("source_bytes", "destination_bytes"),
+    ("source_packets", "destination_packets"),
+    ("id.orig_h", "id.resp_h"),
+    ("id.orig_p", "id.resp_p"),
+    ("orig_bytes", "resp_bytes"),
+    ("orig_pkts", "resp_pkts"),
+    ("orig_ip_bytes", "resp_ip_bytes"),
+    ("local_orig", "local_resp"),
+    ("orig_l2_addr", "resp_l2_addr"),
+)
+# Zeek history letters for a TCP handshake packet: S/s = SYN, H/h = SYN-ACK (upper case = originator).
+_HANDSHAKE_FLAGS = frozenset("SsHh")
+# Where the IANA dynamic (ephemeral) port range starts. Linux clients start lower (32768), but many real server ports
+# sit above that (EtherNet/IP 44818, BACnet 47808, PROFINET 34962-34964), so only this range is treated as "client
+# ports" on its own.
+EPHEMERAL_PORT_FLOOR = 49152
+# Ports whose owner is the server, used to decide direction when there is no handshake. Includes industrial protocols,
+# several of which are numerically in the ephemeral range.
+KNOWN_SERVER_PORTS = frozenset({
+    20, 21, 22, 23, 25, 53, 80, 110, 123, 135, 139, 143, 161, 389, 443, 445, 465, 514, 587, 636, 873, 993, 995,
+    1433, 1521, 1723, 2049, 3306, 3389, 5432, 5900, 8000, 8080, 8443,
+    102, 502, 789, 1089, 1090, 1091, 1217, 1911, 1962, 2404, 2455, 4000, 4840, 4843, 4911, 5094, 9600,
+    18245, 18246, 20000, 20547, 34962, 34963, 34964, 44818, 47808,
+})
+
+
+def _port_number(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _originator_is_server(source_port: int, destination_port: int) -> bool:
+    """True when the ports show that the recorded originator is really the server (so the record is backwards)."""
+    source_known = source_port in KNOWN_SERVER_PORTS
+    destination_known = destination_port in KNOWN_SERVER_PORTS
+    if source_known != destination_known:
+        # Exactly one side is a well-known server port: that side is the server. This also protects connections that
+        # are already right, such as a client to EtherNet/IP 44818, whose server port is numerically "ephemeral".
+        return source_known
+    if source_known:
+        return False  # both are service ports: nothing says which is which
+    return source_port < EPHEMERAL_PORT_FLOOR <= destination_port
+
+
+def _correct_midstream_direction(row: dict[str, Any]) -> dict[str, Any]:
+    """Turn around TCP connections that Zeek recorded backwards because the capture began mid-connection.
+
+    Zeek calls the sender of the first packet it sees the originator. With no handshake in the capture that is often
+    the server, so the server becomes the "originator" and the client's ephemeral port becomes the "destination
+    port". Every detector and count that treats the destination port as a service then reports one bogus service per
+    client port (a single PLC conversation produced about 2,500 of them, and a port scan from the PLC to its own client).
+
+    Turned around only with strong evidence: TCP, a history made only of letters with no handshake packet and no
+    flip already applied by Zeek ('^'), and ports that say which side is the server (see ``_originator_is_server``).
+    Marked with ``orientation_corrected`` so reports can say so.
+    """
+    if str(row.get("protocol") or row.get("proto") or "").lower() != "tcp":
+        return row
+    history = row.get("history")
+    if not isinstance(history, str) or not history.isalpha() or _HANDSHAKE_FLAGS & set(history):
+        return row
+    source_port, destination_port = _port_number(row.get("source_port")), _port_number(row.get("destination_port"))
+    if source_port is None or destination_port is None or not _originator_is_server(source_port, destination_port):
+        return row
+    missing = object()
+    original = dict(row)  # every swap reads from this untouched copy
+    for first, second in _DIRECTIONAL_FIELDS:
+        first_value, second_value = original.get(first, missing), original.get(second, missing)
+        if first_value is missing and second_value is missing:
+            continue
+        for key, value in ((first, second_value), (second, first_value)):
+            if value is missing:
+                row.pop(key, None)
+            else:
+                row[key] = value
+    row["history"] = history.swapcase()
+    row["orientation_corrected"] = True
+    return row
+
+
 def _normalize_row(row: dict[str, Any], log_name: str) -> dict[str, Any]:
     mapping = NORMALIZERS.get(log_name, {})
     normalized = dict(row)
@@ -299,6 +386,8 @@ def _normalize_row(row: dict[str, Any], log_name: str) -> dict[str, Any]:
     for source, destination in mapping.items():
         if source in row:
             normalized[destination] = row[source]
+    if log_name == "conn":
+        normalized = _correct_midstream_direction(normalized)
     return normalized
 
 

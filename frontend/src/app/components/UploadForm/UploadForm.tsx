@@ -11,6 +11,7 @@ import React, {
 import { ElevadrReport } from "../../types/Report";
 import { normalizeElevadrReport } from "../../utils/reportCompatibility";
 import { fetchWithRetry } from "../../utils/fetchRetry";
+import { readJsonFile, readJsonOrNull } from "../../utils/parseJsonOffThread";
 import {
   activateProfile,
   createEmptyProfile,
@@ -26,7 +27,10 @@ import {
   profileStorageMode,
   storageLimitChars,
 } from "../DetectionConfiguration/profile";
-import { onStoreStatus, storeError } from "../DetectionConfiguration/profileStore";
+import {
+  onStoreStatus,
+  storeError,
+} from "../DetectionConfiguration/profileStore";
 import { DetectionConfigurationProfile } from "../DetectionConfiguration/types";
 import { ALL_DETECTION_MODULES } from "../DetectionConfiguration/moduleCatalog";
 import {
@@ -146,7 +150,9 @@ const UploadForm: React.FC<UploadFormProps> = ({
   // Shown after the dialog closes, so a Context that could not be fully stored is never silent.
   const [saveNote, setSaveNote] = useState<string | null>(null);
   // A failed background write to browser storage (Contexts stay available in memory until the page closes).
-  const [storeFault, setStoreFault] = useState<string | null>(() => storeError());
+  const [storeFault, setStoreFault] = useState<string | null>(() =>
+    storeError(),
+  );
   useEffect(() => onStoreStatus(() => setStoreFault(storeError())), []);
   const [contextDiscovery, setContextDiscovery] =
     useState<ZeekScanResult | null>(null);
@@ -285,7 +291,10 @@ const UploadForm: React.FC<UploadFormProps> = ({
     void profileListRevision;
     const usage = storageUsage();
     return usage.usedChars > storageLimitChars() * 0.4
-      ? { text: describeStorageUsage(usage), large: usage.profiles.filter((p) => p.chars > 100_000) }
+      ? {
+          text: describeStorageUsage(usage),
+          large: usage.profiles.filter((p) => p.chars > 100_000),
+        }
       : null;
   }, [profiles, profileListRevision]);
   const removeObservedData = (id: string, name: string) => {
@@ -315,7 +324,7 @@ const UploadForm: React.FC<UploadFormProps> = ({
 
   const loadJsonReport = async (file: File): Promise<void> => {
     try {
-      const parsed: unknown = JSON.parse(await file.text());
+      const parsed: unknown = await readJsonFile(file);
       const { report: normalized } = normalizeElevadrReport(parsed);
       onReportLoaded(normalized);
     } catch (err: unknown) {
@@ -395,13 +404,9 @@ const UploadForm: React.FC<UploadFormProps> = ({
             isCanceled: () => cancelRequestedRef.current,
           },
         );
-        const statusText = await statusResponse.text();
-        let statusPayload: unknown;
-        try {
-          statusPayload = JSON.parse(statusText);
-        } catch {
-          statusPayload = null;
-        }
+        // The finished-analysis poll carries the whole report (tens of MB);
+        // parse it off the main thread so the page stays responsive.
+        const statusPayload: unknown = await readJsonOrNull(statusResponse);
         if (
           !statusResponse.ok ||
           !statusPayload ||
@@ -562,13 +567,9 @@ const UploadForm: React.FC<UploadFormProps> = ({
             isCanceled: () => cancelRequestedRef.current,
           },
         );
-        const statusText = await statusResponse.text();
-        let statusPayload: unknown;
-        try {
-          statusPayload = JSON.parse(statusText);
-        } catch {
-          statusPayload = null;
-        }
+        // The finished-analysis poll carries the whole report (tens of MB);
+        // parse it off the main thread so the page stays responsive.
+        const statusPayload: unknown = await readJsonOrNull(statusResponse);
         if (
           !statusResponse.ok ||
           !statusPayload ||
@@ -1133,7 +1134,11 @@ const UploadForm: React.FC<UploadFormProps> = ({
       {saveNote && (
         <div className="analysis-module-note" role="status">
           {saveNote}{" "}
-          <button type="button" className="context-storage-action" onClick={() => setSaveNote(null)}>
+          <button
+            type="button"
+            className="context-storage-action"
+            onClick={() => setSaveNote(null)}
+          >
             Dismiss
           </button>
         </div>
@@ -1299,19 +1304,24 @@ const UploadForm: React.FC<UploadFormProps> = ({
                   {profileStorageMode() === "indexeddb"
                     ? "Very large Contexts slow the app down. "
                     : "Saving is blocked once it is full. "}
-                  Free space by removing the observed data from a Context (your own entries and policy settings are
-                  kept), or delete Contexts you no longer need with the {"\u00d7"} next to the Context name.
+                  Free space by removing the observed data from a Context (your
+                  own entries and policy settings are kept), or delete Contexts
+                  you no longer need with the {"\u00d7"} next to the Context
+                  name.
                   {storageView.large.length > 0 && (
                     <ul className="context-storage-list">
                       {storageView.large.map((item) => (
                         <li key={item.id}>
                           <span>
-                            "{item.name}" {(item.chars / 1_000_000).toFixed(1)} MB
+                            "{item.name}" {(item.chars / 1_000_000).toFixed(1)}{" "}
+                            MB
                           </span>
                           <button
                             type="button"
                             className="context-storage-action"
-                            onClick={() => removeObservedData(item.id, item.name)}
+                            onClick={() =>
+                              removeObservedData(item.id, item.name)
+                            }
                           >
                             Remove observed data
                           </button>
@@ -1334,8 +1344,8 @@ const UploadForm: React.FC<UploadFormProps> = ({
               ) : (
                 <div className="analysis-module-note">
                   <strong>No saved Context.</strong> Click the{" "}
-                  <em>+ (New Context)</em> button next to the list to create
-                  one prepopulated with observations from this PCAP.
+                  <em>+ (New Context)</em> button next to the list to create one
+                  prepopulated with observations from this PCAP.
                 </div>
               )}
               <div className="analysis-module-actions">

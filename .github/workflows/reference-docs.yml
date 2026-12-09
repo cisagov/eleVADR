@@ -1,0 +1,112 @@
+---
+name: reference-docs
+
+# Builds the generated reference PDFs from their source data and publishes them
+# as workflow artifacts (every run) and as release assets (releases). The PDFs
+# are generated output and are not committed to the repository.
+#
+# Currently generated: the Detection Module Reference
+# (docs/reference_pdf/module_reference_data.json). The Backend Technical
+# Documentation, Database Architecture, and Windows Installation guide PDFs have
+# no source in this repository yet; add a build step here once they do.
+
+on: # yamllint disable-line rule:truthy
+  pull_request:
+    paths:
+      - docs/reference_pdf/**
+      - backend/reference/module_registry_snapshot.json
+      - .github/workflows/reference-docs.yml
+  push:
+    branches:
+      - develop
+    paths:
+      - docs/reference_pdf/**
+      - backend/reference/module_registry_snapshot.json
+      - .github/workflows/reference-docs.yml
+  release:
+    types:
+      - published
+  workflow_call:
+    inputs:
+      release-tag:
+        description: Existing release tag to attach the PDFs to
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: Existing release tag to attach the PDFs to (empty = build only)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# Set a default shell for any run steps. The `-Eueo pipefail` sets errtrace,
+# nounset, errexit, and pipefail. The `-x` will print all commands as they are
+# run.
+defaults:
+  run:
+    shell: bash -Eueo pipefail -x {0}
+
+jobs:
+  build:
+    name: Build reference PDFs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Apply standard cisagov job preamble
+        uses: cisagov/action-job-preamble@v1
+        with:
+          monitor_permissions: "false"
+          permissions_monitoring_config: ${{ vars.ACTIONS_PERMISSIONS_CONFIG }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release-tag || github.sha }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: docs/reference_pdf/requirements.txt
+      - name: Install PDF tooling
+        run: python -m pip install -r docs/reference_pdf/requirements.txt
+
+      - name: Build the Detection Module Reference
+        run: |
+          mkdir -p dist
+          python docs/reference_pdf/build_reference_pdf.py \
+            docs/reference_pdf/module_reference_data.json \
+            dist/eleVADR_detection_module_reference.pdf
+      - name: Verify the PDF covers every module
+        run: |
+          python docs/reference_pdf/verify_reference_pdf.py \
+            dist/eleVADR_detection_module_reference.pdf \
+            docs/reference_pdf/module_reference_data.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reference-pdfs
+          path: dist/*.pdf
+          if-no-files-found: error
+
+  attach-to-release:
+    name: Attach PDFs to the release
+    needs: build
+    if: github.event_name == 'release' || inputs.release-tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: reference-pdfs
+          path: dist
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.release-tag }}
+        run: gh release upload "${TAG}" dist/*.pdf --clobber --repo "${GITHUB_REPOSITORY}"

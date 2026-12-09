@@ -3,20 +3,16 @@ FROM docker.io/node:22.22-slim AS build
 
 WORKDIR /app
 
-# Enable Corepack and prepare PNPM
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable
+COPY package.json package-lock.json ./
 
-COPY package.json pnpm-lock.yaml* ./
-
-# Install workspace dependencies using BuildKit cache mounts
+# Install dependencies exactly as pinned in package-lock.json, using a
+# BuildKit cache mount for the npm download cache.
 RUN --mount=type=secret,id=ssl_cert,required=false \
-    --mount=type=cache,target=/pnpm/store \
+    --mount=type=cache,target=/root/.npm \
     if [ -f /run/secrets/ssl_cert ]; then \
-        pnpm config set cafile /run/secrets/ssl_cert; \
+        npm config set cafile /run/secrets/ssl_cert; \
     fi && \
-    pnpm install --frozen-lockfile
+    npm ci --no-audit --no-fund
 
 # Copy static assets and configurations
 COPY tsconfig.json vite.config.ts ./
@@ -26,7 +22,7 @@ COPY src/app ./src
 
 # Build production distribution bundle
 RUN --mount=type=secret,id=ssl_cert,required=false \
-    pnpm run build
+    npm run build
 
 # Production runtime stage
 FROM docker.io/nginxinc/nginx-unprivileged:alpine

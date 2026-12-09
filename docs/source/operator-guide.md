@@ -327,6 +327,47 @@ under "Review required", for example "20,000 of 186,742 connections · 5,000 of 
 the environment variables `ELEVADR_REPORT_MAX_CONNECTIONS`, `ELEVADR_REPORT_MAX_DEVICES` and `ELEVADR_REPORT_MAX_PATHS`
 (`0` removes a limit; a very large report may then fail to load).
 
+JSON responses of 8 KB or more are gzip-compressed when the browser accepts it (all current browsers do), which shrinks a large
+report several times over the wire and speeds up loading it. Set `ELEVADR_RESPONSE_GZIP_LEVEL` to `0` to turn this off or to
+`1`-`9` to trade CPU for size (default `5`). In the browser, a report of 256 KB or more is also parsed in a background worker so
+the page keeps responding while it loads; if a worker cannot start, the browser parses it directly as before.
+
+The numbers in the sidebar and the Summary follow the same rule. Connections and Topology show the unique
+host-pair and protocol connections across the whole capture, not just the listed rows (a report that does not
+carry that total counts the listed rows and says so). Services is the number of distinct services: named ones
+(for example `modbus`) plus those Zeek could not name (such as `tcp/4444`), which are listed separately as
+unclassified and never counted twice. Findings is the number shown in the Findings section, with a note when
+the detectors produced more than the report kept. Devices counts every host in the Detection Context asset list
+as well as every host seen in the capture, so reusing a context built from a larger capture lists hosts that have
+no traffic in this one; the Summary says how many (for example "5,935 have no connections in this capture"). Reports saved before this was corrected are fixed when you
+open them. To refresh the counts shown in the saved-analyses library, run
+`python repair_saved_analysis_activity_counts.py` to preview and add `--apply` to write them.
+
+A capture that starts in the middle of connections has no handshake for them, and Zeek then names whichever side it
+saw first as the originator, often the server. eleVADR turns those TCP connections around when the evidence is
+strong (no handshake packet in Zeek's history, the originator on a service port and the responder on an ephemeral
+port), so a PLC conversation is not reported as the PLC "scanning" its own client or as thousands of new services,
+one per client port. The Summary says how many connections were turned around.
+
+Some captures have had their timestamps stripped, so every packet carries the same time. eleVADR notes this in the
+Summary because durations, rates and any finding based on a time window (reset surges, scans, beaconing, baselines)
+are then not meaningful; analyze a capture with its original timestamps instead.
+
+In that case each finding from a time-based detector also carries a "Timing unreliable" badge in the Findings list, so it
+is not read as evidence of a real surge or scan. Findings that do not depend on time are not marked.
+
+Zeek has no analyzer for some industrial protocols (for example S7comm and EtherNet/IP), so their traffic appears as an
+unnamed service such as `tcp/102`. When an unnamed service is on a well-known industrial port, the Review required panel
+lists it with the protocol usually found there, marked "by port only". It is a hint from the port number, not a
+confirmed identification of the protocol.
+
+A TCP attempt that nothing answers (a SYN with no reply, or a reject) shows that something was probed, not that a service
+exists. Unnamed TCP ports that only ever received such attempts, as in a port scan, are not counted as services: the Summary
+says how many there are, and Service Inventory lists them under "Unanswered probes". The database, remote-access and NetBIOS
+detectors likewise ignore unanswered attempts between internal hosts, so a scan does not read as "database reachable" or
+"Radmin observed". A flow whose outcome is unclear, such as one picked up mid-stream, is still reported. Set
+`require_established_internal` to `false` in a detector's policy to report probes as before.
+
 Large responses are also sent in pieces, so a browser that reads slowly is not cut off partway, and a response that does fail
 to send is written to the server log with its size. If the browser loses contact with the server while it is waiting for an
 analysis, it retries and then says what happened and where to look, instead of showing only "Failed to fetch".

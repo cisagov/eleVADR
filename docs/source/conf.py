@@ -1,26 +1,6 @@
 import os
 import sys
 from datetime import datetime
-from typing import Any, cast
-
-import subprocess
-
-# https://github.com/pyodide/sphinx-js/issues/304
-# The sphinx-js (as of 5.0.3) package hardcodes the use of "npx".
-_original_run = subprocess.run
-
-
-def _pnpm_patched_run(
-    args: str | list[str], *pargs: Any, **kwargs: Any
-) -> subprocess.CompletedProcess[str]:
-    if isinstance(args, list) and args and args[0] == "npx":
-        # Translate ['npx', 'tsx@4.15.8', ...] to ['pnpm', 'dlx', 'tsx@4.15.8', ...]
-        new_args = ["pnpm", "dlx"] + args[1:]
-        return _original_run(new_args, *pargs, **kwargs)
-    return _original_run(args, *pargs, **kwargs)
-
-
-subprocess.run = cast(Any, _pnpm_patched_run)
 
 sys.path.insert(0, os.path.abspath("../../frontend"))
 sys.path.insert(0, os.path.abspath("../../frontend/node_modules/.bin"))

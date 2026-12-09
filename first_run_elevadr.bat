@@ -10,8 +10,8 @@ python -m backend.integration.deployment_preflight
 if errorlevel 1 exit /b 1
 
 echo.
-echo [1/4] Installing platform Python dependencies...
-python -m pip install -r backend\requirements-platform.txt
+echo [1/4] Installing platform Python dependencies ^(pinned, hash-verified^)...
+python -m pip install --require-hashes -r backend\requirements-platform.lock.txt
 if errorlevel 1 exit /b 1
 
 echo.

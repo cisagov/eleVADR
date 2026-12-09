@@ -1,0 +1,3 @@
+frontend/pnpm-lock.yaml
+frontend/pnpm-workspace.yaml
+eleVADR_detection_module_reference_updated.pdf

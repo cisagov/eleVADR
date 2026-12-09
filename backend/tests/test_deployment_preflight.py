@@ -8,7 +8,8 @@ def test_clean_machine_deployment_contract() -> None:
     validate = (ROOT / "validate_clean_install.bat").read_text(encoding="utf-8")
     start = (ROOT / "start_elevadr.bat").read_text(encoding="utf-8")
     assert "requires ^22.22.3" in preflight
-    assert "requirements-platform.txt" in first_run
+    assert "--require-hashes" in first_run
+    assert "requirements-platform.lock.txt" in first_run
     assert "npm.cmd ci" in first_run
     assert "setup_elevadr_database.bat" in first_run
     assert "--role admin" in first_run

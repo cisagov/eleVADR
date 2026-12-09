@@ -127,3 +127,13 @@
 }
 
 /* Typography/alignment for summary metrics is centralized in report-consistency.css. */
+
+.service-inventory-probes {
+  margin-top: 1rem;
+}
+
+.service-inventory-probes > summary {
+  cursor: pointer;
+  color: #5b6573;
+  font-size: 0.9rem;
+}

@@ -39,9 +39,7 @@ defaults:
 
 env:
   UV_CACHE_DIR: /home/runner/.cache/uv
-  PNPM_CACHE_DIR: /home/runner/.cache/pnpm
   NODE_VERSION: "22"
-  PNPM_VERSION: "11"
   RUN_TMATE: ${{ secrets.RUN_TMATE }}
 
 jobs:
@@ -254,30 +252,18 @@ jobs:
         run: uv sync
 
       # ---- Node toolchain ----
-      - id: setup-pnpm
-        if: inputs.runtime == 'node'
-        uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-        with:
-          version: ${{ env.PNPM_VERSION }}
+      # npm and frontend/package-lock.json are the only supported installer.
+      # The Windows first-run script and the Dockerfile use the same lockfile.
       - id: setup-node
         if: inputs.runtime == 'node'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Resolve pnpm store path
-        if: inputs.runtime == 'node'
-        id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - if: inputs.runtime == 'node'
-        uses: actions/cache@v6
-        with:
-          key: pnpm-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
-          path: ${{ steps.pnpm-store.outputs.path }}
-          restore-keys: |
-            pnpm-${{ runner.os }}-
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Install Node dependencies
         if: inputs.runtime == 'node'
-        run: pnpm install --frozen-lockfile
+        run: npm ci
 
       # ---- Run tests (per runtime) ----
       - name: Run Python tests
@@ -287,7 +273,7 @@ jobs:
           uv run pytest
       - name: Run Node tests
         if: inputs.runtime == 'node'
-        run: pnpm test
+        run: npm test
 
       - name: Setup tmate debug session
         uses: mxschmitt/action-tmate@v3

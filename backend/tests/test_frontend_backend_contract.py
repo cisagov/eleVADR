@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
-import subprocess
 import unittest
 
 from backend.integration.analysis_request import (
@@ -11,25 +8,10 @@ from backend.integration.analysis_request import (
     compile_analysis_request,
     validate_analysis_request,
 )
+from backend.tests.frontend_request import build_frontend_request
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "backend" / "reference" / "contract_profiles"
-FRONTEND_RUNNER = ROOT / "backend" / "integration" / "build_frontend_analysis_request.cjs"
-
-
-def build_frontend_request(profile_path: Path) -> dict:
-    env = dict(os.environ)
-    # The validation environment has TypeScript installed globally. Normal frontend
-    # checkouts resolve it locally and do not need this fallback.
-    env.setdefault("NODE_PATH", "/opt/nvm/versions/node/v22.16.0/lib/node_modules")
-    completed = subprocess.run(
-        ["node", str(FRONTEND_RUNNER), str(profile_path)],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    return json.loads(completed.stdout)
 
 
 class FrontendBackendContractTests(unittest.TestCase):

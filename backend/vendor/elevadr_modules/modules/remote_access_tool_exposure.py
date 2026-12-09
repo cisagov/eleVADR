@@ -10,6 +10,7 @@ from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
 
 MAX_EVIDENCE_ROWS = 50
 ESTABLISHED_TCP_STATES = {"SF", "S1", "S2", "S3", "RSTO", "RSTR", "RSTOS0", "RSTRH"}
+UNANSWERED_TCP_STATES = {"S0", "REJ", "RSTOS0", "SH"}
 
 DEFAULT_TOOL_PORTS: dict[str, set[tuple[str, int]]] = {
     "vnc": {("tcp", 5900), ("tcp", 5901), ("tcp", 5902)},
@@ -60,6 +61,7 @@ class RemoteAccessToolExposureModule(AnalysisModule):
         ignored_tools = {_normalize_tool(v) for v in _string_set(policy.get("ignored_tools"))}
         ignored_tools.discard("")
         require_established_external = _bool(policy.get("require_established_external"), True)
+        require_established_internal = _bool(policy.get("require_established_internal"), True)
 
         groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
         group_meta: dict[tuple[str, str, str, str], dict[str, Any]] = {}
@@ -69,6 +71,7 @@ class RemoteAccessToolExposureModule(AnalysisModule):
         generic_flows = 0
         skipped_allowlisted = 0
         external_attempts_not_reachable = 0
+        internal_attempts_not_reachable = 0
 
         for row in context.connections:
             source = _ip(_first(row, "source_ip", "id.orig_h"))
@@ -95,6 +98,9 @@ class RemoteAccessToolExposureModule(AnalysisModule):
 
             if external and require_established_external and not _observed_reachable(row):
                 external_attempts_not_reachable += 1
+                continue
+            if not external and require_established_internal and _probe_unanswered(row):
+                internal_attempts_not_reachable += 1
                 continue
 
             if external and ot_involved:
@@ -135,6 +141,7 @@ class RemoteAccessToolExposureModule(AnalysisModule):
                 "external_remote_access_flows": external_flows,
                 "generic_remote_access_flows": generic_flows,
                 "external_attempts_not_counted_as_reachable": external_attempts_not_reachable,
+                "internal_attempts_not_counted_as_reachable": internal_attempts_not_reachable,
                 "skipped_allowlisted": skipped_allowlisted,
             },
             evidence={
@@ -147,6 +154,7 @@ class RemoteAccessToolExposureModule(AnalysisModule):
                     "An explicit Zeek service label such as vnc/rfb raises confidence when available.",
                     "Remote-access traffic involving configured OT/ICS segments is prioritized over ordinary enterprise remote-support traffic.",
                     "Internet TCP probes without an established/replied connection are not treated as proof that the remote-access service is reachable when require_established_external is enabled.",
+                    "An unanswered TCP attempt (SYN with no reply, or a reject) between internal hosts is a probe, not evidence that the service is reachable, when require_established_internal is enabled.",
                     "TeamViewer can fall back to other ports such as 443/80; this detector intentionally does not label generic HTTPS/HTTP as TeamViewer without stronger evidence.",
                 ],
             },
@@ -315,6 +323,17 @@ def _is_public(value: str) -> bool:
         return ipaddress.ip_address(value).is_global
     except ValueError:
         return False
+
+
+def _probe_unanswered(row: dict[str, Any]) -> bool:
+    """True only when the capture shows a TCP attempt that nobody answered (SYN with no reply, or a reject).
+
+    Ambiguous flows (no state, or a mid-stream capture) are not treated as unanswered.
+    """
+    protocol = _text(_first(row, "protocol", "proto")).lower()
+    if protocol != "tcp":
+        return False
+    return _text(_first(row, "connection_state", "conn_state")).upper() in UNANSWERED_TCP_STATES
 
 
 def _observed_reachable(row: dict[str, Any]) -> bool:

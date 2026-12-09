@@ -10,7 +10,7 @@ Python 3.12+ installed locally.
 2. Install backend dependencies:
 
    ```bash
-   pip install -r backend/requirements-platform.txt
+   pip install --require-hashes -r backend/requirements-platform.lock.txt
    ```
 
 3. Install frontend dependencies. To run the local platform, use
@@ -22,9 +22,9 @@ Python 3.12+ installed locally.
    npm ci
    ```
 
-   CI and the documentation build use pnpm and `pnpm-lock.yaml`. If you
-   need to match them, run `pnpm install` instead. Do not mix the two
-   installers in the same `node_modules` folder.
+   npm and `package-lock.json` are also what CI, the documentation build,
+   and the Docker image use. Do not add a second lockfile
+   (`pnpm-lock.yaml`, `yarn.lock`); CI fails if one appears.
 
 4. Install the pre-commit hook framework:
 
@@ -67,7 +67,7 @@ The backend test suite is powered by `pytest` and processes mock analytical inpu
 To execute tests (from the repository root, so the `backend` package resolves):
 
 ```bash
-pip install -r backend/requirements-platform.txt
+pip install --require-hashes -r backend/requirements-platform.lock.txt
 python -m pytest backend/tests
 ```
 

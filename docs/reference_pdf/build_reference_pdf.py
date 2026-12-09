@@ -106,7 +106,7 @@ def build():
     doc = SimpleDocTemplate(str(OUT), pagesize=letter, leftMargin=52, rightMargin=52, topMargin=42, bottomMargin=36,
                             title="eleVADR Detection Module Reference", author="")
     f = [Paragraph("eleVADR Detection Module Reference", h1),
-         Paragraph("Compact technical guide to the 75 detection modules, their inputs, limitations, and non-default Zeek requirements.", sub)]
+         Paragraph(f"Compact technical guide to the {len(mods)} detection modules, their inputs, limitations, and non-default Zeek requirements.", sub)]
     f += [Paragraph(t, intro) for t in FRONT]
     f.append(Paragraph("Zeek log-source tiers used in this reference", h2))
     data = [[Paragraph("Log(s)", cellh), Paragraph("Tier", cellh), Paragraph("What it needs", cellh)]]

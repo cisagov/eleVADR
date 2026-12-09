@@ -96,11 +96,17 @@ The backend exposes a complete request/response service boundary:
 
 The frontend counterpart is `analysisClient.ts`, which provides one typed `submitDetectionAnalysis()` boundary without importing backend code.
 
+## Response compression
+
+JSON responses of 8 KB or more are gzip-compressed for clients whose `Accept-Encoding` allows it (an explicit `gzip;q=0` is honored), with `Content-Encoding: gzip`, `Vary: Accept-Encoding` and a `Content-Length` for the compressed body. File downloads are not compressed. Set `ELEVADR_RESPONSE_GZIP_LEVEL` to `0` to disable or `1`-`9` to change the zlib level (default `5`). Clients that do not send `Accept-Encoding` (scripts, `urllib`) get the plain body, so existing integrations are unaffected. The server speaks plain HTTP on loopback and keeps credentials in the `Authorization` header, not in response bodies; if it is ever placed behind TLS, weigh the BREACH class of attacks before relying on compression for responses that mix secrets with attacker-controlled text.
+
 ## Server binding and dependency lock
 
 The HTTP server binds to `127.0.0.1` by default and exits with an error for any other address unless `--allow-non-loopback` is passed (it speaks plain HTTP). It also refuses to start on Python older than 3.12.
 
 `python freeze_platform_requirements.py` records the exact installed versions of the platform dependencies (including transitive ones) in `backend/requirements-platform.lock.txt`; `--check` verifies an environment against that lock. Generate it on the machine where `run_regression_tests.bat` passes.
+
+The lock also records the SHA-256 of every file PyPI publishes for each pinned version (all platforms), so it installs with `pip install --require-hashes -r backend/requirements-platform.lock.txt`; a tampered or substituted package fails the install. Generating hashes needs network access (`--no-hashes` skips them). `--check` also confirms every pin still satisfies the ranges in `backend/requirements-platform.txt`, and `--check --require-hashes` additionally fails if any pin lacks a hash. After changing `requirements-platform.txt` (or merging a Dependabot update), reinstall with `pip install -r backend/requirements-platform.txt`, run the regression gate, and regenerate the lock.
 
 ## Local frontend testing
 

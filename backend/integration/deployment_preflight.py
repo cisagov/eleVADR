@@ -17,6 +17,7 @@ REQUIRED_DEPLOYMENT_FILES = (
     "create_elevadr_user.bat",
     "docker-compose.mongodb.yml",
     "backend/requirements-platform.txt",
+    "backend/requirements-platform.lock.txt",
     "backend/auth/local_runtime.py",
     "backend/auth/env_runner.py",
     "frontend/package.json",

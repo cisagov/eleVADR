@@ -37,3 +37,10 @@
 .review-required-cells > div.review-required-limits {
   grid-column: 1 / -1;
 }
+
+.review-required-hint {
+  display: block;
+  margin-top: 4px;
+  color: #5c6b7a;
+  font-size: 0.78rem;
+}

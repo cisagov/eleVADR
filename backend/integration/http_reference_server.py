@@ -17,6 +17,7 @@ from backend.auth.permissions import can_write
 
 import argparse
 import atexit
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -186,6 +187,70 @@ MAX_AUTH_JSON_BYTES = 64 * 1024
 EARLY_REPLY_DRAIN_BYTES = 64 * 1024
 RESPONSE_WRITE_CHUNK_BYTES = 1024 * 1024
 LARGE_RESPONSE_LOG_BYTES = 1024 * 1024
+# JSON responses at least this large are gzip-compressed for clients that accept it. A finished analysis can be
+# tens of MB of repetitive JSON, which compresses to a small fraction of its size; smaller bodies are not worth the CPU.
+RESPONSE_GZIP_MIN_BYTES = 8 * 1024
+DEFAULT_RESPONSE_GZIP_LEVEL = 5
+
+
+def _read_gzip_level(environ: dict[str, str] | None = None) -> int:
+    """ELEVADR_RESPONSE_GZIP_LEVEL: 0 turns response compression off, 1 to 9 sets the zlib level (default 5)."""
+    raw = (environ if environ is not None else os.environ).get("ELEVADR_RESPONSE_GZIP_LEVEL", "").strip()
+    if not raw:
+        return DEFAULT_RESPONSE_GZIP_LEVEL
+    try:
+        level = int(raw)
+    except ValueError:
+        level = -1
+    if not 0 <= level <= 9:
+        logging.getLogger(__name__).warning(
+            "Ignoring ELEVADR_RESPONSE_GZIP_LEVEL=%r (expected 0 to 9); using %d", raw, DEFAULT_RESPONSE_GZIP_LEVEL
+        )
+        return DEFAULT_RESPONSE_GZIP_LEVEL
+    return level
+
+
+RESPONSE_GZIP_LEVEL = _read_gzip_level()
+
+
+def _accepts_gzip(accept_encoding: str | None) -> bool:
+    """True if an Accept-Encoding header allows gzip (RFC 9110: an explicit gzip entry wins over ``*``; q=0 refuses)."""
+    if not accept_encoding:
+        return False
+    explicit: float | None = None
+    wildcard: float | None = None
+    for part in accept_encoding.split(","):
+        coding, *params = (piece.strip() for piece in part.split(";"))
+        coding = coding.lower()
+        if coding not in ("gzip", "x-gzip", "*"):
+            continue
+        quality = 1.0
+        for param in params:
+            name, _, value = param.partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    quality = float(value.strip())
+                except ValueError:
+                    quality = 0.0
+        if coding == "*":
+            wildcard = quality
+        else:
+            explicit = quality
+    chosen = explicit if explicit is not None else wildcard
+    return chosen is not None and chosen > 0
+
+
+def _encode_json_body(body: bytes, accept_encoding: str | None, level: int | None = None) -> tuple[bytes, bool]:
+    """Return ``(bytes_to_send, is_gzip)``. Compresses only large bodies, only when the client accepts gzip, and only
+    when that actually makes the body smaller."""
+    level = RESPONSE_GZIP_LEVEL if level is None else level
+    if level <= 0 or len(body) < RESPONSE_GZIP_MIN_BYTES or not _accepts_gzip(accept_encoding):
+        return body, False
+    compressed = gzip.compress(body, compresslevel=level, mtime=0)
+    if len(compressed) >= len(body):
+        return body, False
+    return compressed, True
+
 # Seconds a client may stay silent before its connection is dropped (slow-client defense).
 SOCKET_TIMEOUT_SECONDS = 30
 _SMALL_BODY_PATHS = frozenset(
@@ -646,8 +711,15 @@ def _log_report_delivery(job_id: str, filename: str, report: dict[str, Any]) -> 
         note = ""
         if limits:
             note = "; long lists limited: " + ", ".join(f"{k.replace('_', ' ')} {v['listed']:,} of {v['total']:,}" for k, v in limits.items())
+        # A Detection Context built from a different capture lists hosts that are not in this one, which skews
+        # device counts and the detectors that compare traffic with the asset list.
+        panel = (report.get("modules", {}) or {}).get("device_panel", {}) or {}
+        hosts, inventory_only = panel.get("hosts"), panel.get("inventory_only_hosts")
+        context_mismatch = isinstance(hosts, int) and isinstance(inventory_only, int) and hosts > 0 and inventory_only * 2 >= hosts
+        if context_mismatch:
+            note += f"; {inventory_only:,} of {hosts:,} hosts exist only in the Detection Context asset list (it may come from a different capture)"
         message = "Analysis %s finished for %s: the report is %.1f MB%s"
-        if limits or size_mb >= 25:
+        if limits or size_mb >= 25 or context_mismatch:
             logger.warning(message + ("; this is still very large for a browser" if size_mb >= 25 else ""), job_id, filename, size_mb, note)
         else:
             logger.info(message, job_id, filename, size_mb, note)
@@ -1044,13 +1116,21 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"error": "response_not_serializable", "message": "The server could not prepare this response. See the eleVADR backend console for details."}
             status = 500
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        raw_size = len(body)
+        body, compressed = _encode_json_body(body, self.headers.get("Accept-Encoding"))
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
+        if raw_size >= RESPONSE_GZIP_MIN_BYTES and RESPONSE_GZIP_LEVEL > 0:
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         for name, value in (extra_headers or {}).items():
             self.send_header(name, value)
         self._cors_headers()
         self.end_headers()
+        if compressed and raw_size >= LARGE_RESPONSE_LOG_BYTES:
+            logger.info("Compressed the %s response: %.1f MB -> %.1f MB", self.path, raw_size / 1e6, len(body) / 1e6)
         self._write_body(body)
 
     def _write_body(self, body: bytes) -> None:

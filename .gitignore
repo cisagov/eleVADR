@@ -206,6 +206,13 @@ claude.md
 **/.pnpm-store
 .local_cache/
 
+# Generated reference PDFs are built in CI (see .github/workflows/reference-docs.yml)
+docs/reference_pdf/*.pdf
+
+# eleVADR Linux setup: tools installed into the project, and background-service pid files and logs
+.tools/
+.elevadr-run/
+
 # eleVADR local platform runtime secrets
 .elevadr-platform.env
 

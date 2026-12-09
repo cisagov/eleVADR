@@ -12,6 +12,7 @@ from elevadr_modules.modules._segment_index import most_specific_segment
 
 MAX_EVIDENCE_ROWS = 50
 ESTABLISHED_TCP_STATES = {"SF", "S1", "S2", "S3", "RSTO", "RSTR", "RSTOS0", "RSTRH"}
+UNANSWERED_TCP_STATES = {"S0", "REJ", "RSTOS0", "SH"}
 
 # Conservative defaults: server/listener ports, not auxiliary discovery/browser ports.
 DEFAULT_DATABASE_PORTS: dict[str, set[int]] = {
@@ -74,6 +75,7 @@ class DatabaseServiceExposedModule(AnalysisModule):
         ignored_databases = {_normalize_database_name(v) for v in _string_set(policy.get("ignored_databases"))}
         ignored_databases.discard("")
         require_established_external = _bool(policy.get("require_established_external"), True)
+        require_established_internal = _bool(policy.get("require_established_internal"), True)
         report_cross_segment = _bool(policy.get("report_cross_segment"), True)
         report_external = _bool(policy.get("report_external"), True)
 
@@ -87,6 +89,7 @@ class DatabaseServiceExposedModule(AnalysisModule):
         skipped_same_segment = 0
         skipped_no_segment_context = 0
         external_attempts_not_reachable = 0
+        internal_attempts_not_reachable = 0
 
         for row in context.connections:
             source = _ip(_first(row, "source_ip", "id.orig_h"))
@@ -147,6 +150,10 @@ class DatabaseServiceExposedModule(AnalysisModule):
                 skipped_allowlisted += 1
                 continue
 
+            if require_established_internal and _probe_unanswered(row):
+                internal_attempts_not_reachable += 1
+                continue
+
             key = ("cross_segment_database_access", database, server, src_segment.name)
             groups[key].append(row)
             group_meta[key] = {
@@ -176,6 +183,7 @@ class DatabaseServiceExposedModule(AnalysisModule):
                 "cross_segment_database_flows": cross_segment_flows,
                 "external_database_flows": external_flows,
                 "external_attempts_not_counted_as_reachable": external_attempts_not_reachable,
+                "internal_attempts_not_counted_as_reachable": internal_attempts_not_reachable,
                 "skipped_allowlisted": skipped_allowlisted,
                 "skipped_same_segment": skipped_same_segment,
                 "skipped_no_segment_context": skipped_no_segment_context,
@@ -189,7 +197,8 @@ class DatabaseServiceExposedModule(AnalysisModule):
                     "The conn.log responder is treated as the database server; this module reports observed reachability/communication, not a vulnerability scan result.",
                     "Cross-segment detection requires configured segment metadata and does not infer a boundary from private addressing alone.",
                     "Internet-originated TCP probes that do not show an established/replied connection are not treated as proof that the database service is reachable when require_established_external is enabled.",
-                    "Port evidence is service-consistent rather than payload confirmation. An explicit database service label, when available, raises confidence.",
+                    "An unanswered TCP attempt (SYN with no reply, or a reject) between internal hosts is a probe, not evidence that the service is reachable, when require_established_internal is enabled.",
+                "Port evidence is service-consistent rather than payload confirmation. An explicit database service label, when available, raises confidence.",
                     "SQL Server Browser UDP/1434 is intentionally excluded from the default server-port set because it is auxiliary discovery traffic rather than the database listener itself.",
                 ],
             },
@@ -400,6 +409,17 @@ def _observed_reachable(row: dict[str, Any]) -> bool:
     resp_bytes = _as_int(_first(row, "response_bytes", "resp_bytes"))
     resp_pkts = _as_int(_first(row, "response_packets", "resp_pkts"))
     return (resp_bytes or 0) > 0 or (resp_pkts or 0) > 0
+
+
+def _probe_unanswered(row: dict[str, Any]) -> bool:
+    """True only when the capture shows a TCP attempt that nobody answered (SYN with no reply, or a reject).
+
+    Ambiguous flows (no state, or a mid-stream capture) are not treated as unanswered.
+    """
+    protocol = _text(_first(row, "protocol", "proto")).lower()
+    if protocol != "tcp":
+        return False
+    return _text(_first(row, "connection_state", "conn_state")).upper() in UNANSWERED_TCP_STATES
 
 
 def _segment_pair_allowed(source: str, destination: str, pairs: set[tuple[str, str]]) -> bool:

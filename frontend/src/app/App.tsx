@@ -11,6 +11,11 @@ import "./pcap-icon-actions.css";
 import "./dhs-cisa-theme.css";
 import "./dhs-a11y-hardening.css";
 import { ElevadrReport } from "./types/Report";
+import {
+  ActiveSectionView,
+  createActiveSectionStore,
+  type ActiveSectionStore,
+} from "./hooks/useActiveSection";
 
 import DevicePanel from "./components/DevicePanel/DevicePanel";
 import ServiceRiskBreakdownPanel from "./components/ServiceRiskBreakdownPanel/ServiceRiskBreakdownPanel";
@@ -74,6 +79,7 @@ import {
   SavedReportSummary,
 } from "./services/reportService";
 import { normalizeElevadrReport } from "./utils/reportCompatibility";
+import { uniqueConnectionCount } from "./utils/reportCounts";
 import {
   listRetainedCaptures,
   deleteRetainedCapture,
@@ -498,7 +504,13 @@ function App() {
   const [tourOpen, setTourOpen] = useState(
     () => localStorage.getItem("elevadr-tour-seen") !== "1",
   );
-  const [activeSection, setActiveSection] = useState("overview");
+  // The current section lives in an external store so that navigating or
+  // scrolling does not re-render the whole report (see useActiveSection.tsx).
+  const [activeSectionStore] = useState<ActiveSectionStore>(() =>
+    createActiveSectionStore("overview"),
+  );
+  // The section a notes dialog was opened for.
+  const [notesSectionId, setNotesSectionId] = useState("overview");
   const [filters, setFilters] = useState<InvestigationFilter[]>(() => {
     const params = new URLSearchParams(window.location.search);
     const labels: Record<InvestigationFilterKey, string> = {
@@ -1187,7 +1199,7 @@ function App() {
     setSelectedEntity(null);
     setFilters([]);
     setSupplementalSubnets([]);
-    setActiveSection("overview");
+    activeSectionStore.set("overview");
     setShareStatus("");
     setSectionNotes({});
     setEntityNotes({});
@@ -1480,7 +1492,19 @@ function App() {
         (value): value is string => typeof value === "string",
       )
     : [];
-  const reportFindingCount = report ? deriveFindings(report).length : 0;
+  // Deriving findings walks every detector result; do it once per report, not
+  // on every render (filters, search typing and drawers all re-render App).
+  const derivedFindings = useMemo(
+    () => (report ? deriveFindings(report) : []),
+    [report],
+  );
+  const reportFindingCount = derivedFindings.length;
+  const implicatedServiceCount = useMemo(
+    () =>
+      new Set(derivedFindings.map((finding) => finding.service).filter(Boolean))
+        .size,
+    [derivedFindings],
+  );
   const reportDeviceCount = report
     ? report.modules.ot_devices.length +
       report.modules.it_devices.length +
@@ -1517,31 +1541,15 @@ function App() {
           id: "findings",
           label: "Findings",
           icon: "findings" as IconName,
-          count:
-            Object.values(
-              report.modules.service_risk_breakdown_panel.risk_category_counts,
-            ).reduce<number>((a, b) => a + Number(b), 0) +
-            report.modules.suspicious_outbound_connections_panel.length,
+          count: derivedFindings.length,
         },
       );
 
       const totalServices =
         report.modules.service_panel.num_known_services +
         report.modules.service_panel.num_unknown_services;
-      const uniqueConnectionKeys = new Set<string>();
-      report.modules.connection_success_panel.connections.forEach(
-        (connection) => {
-          const src = connection["src_endpoint.ip"];
-          const dst = connection["dst_endpoint.ip"];
-          if (!src || !dst) return;
-          const pair = [src, dst].sort().join("|");
-          const protocol =
-            connection["connection_info.protocol_name"] ||
-            connection["service.name"] ||
-            `port:${connection["dst_endpoint.port"] ?? "unknown"}`;
-          uniqueConnectionKeys.add(`${pair}|${protocol}`);
-        },
-      );
+      // Capture-wide when the report carries it; the connection list itself can be limited.
+      const connectionCount = uniqueConnectionCount(report);
 
       base.push(
         {
@@ -1560,13 +1568,13 @@ function App() {
           id: "topology",
           label: "Topology",
           icon: "topology" as IconName,
-          count: uniqueConnectionKeys.size,
+          count: connectionCount,
         },
         {
           id: "connections",
           label: "Connections",
           icon: "traffic" as IconName,
-          count: uniqueConnectionKeys.size,
+          count: connectionCount,
         },
       );
     }
@@ -1574,10 +1582,10 @@ function App() {
     return base.filter((item) =>
       visibleReportSections.has(item.id as ReportSectionId),
     );
-  }, [report, visibleReportSections]);
+  }, [report, visibleReportSections, derivedFindings]);
 
-  const activeSectionLabel =
-    navItems.find((item) => item.id === activeSection)?.label ||
+  const sectionLabelFor = (sectionId: string) =>
+    navItems.find((item) => item.id === sectionId)?.label ||
     (
       {
         overview: "Summary",
@@ -1587,8 +1595,9 @@ function App() {
         topology: "Topology",
         connections: "Connections",
       } as Record<string, string>
-    )[activeSection] ||
+    )[sectionId] ||
     "Current Section";
+  const notesSectionLabel = sectionLabelFor(notesSectionId);
 
   const notesStorageKey = report
     ? `elevadr-section-notes:${report.report_id || "report"}`
@@ -1778,7 +1787,9 @@ function App() {
 
   const openSectionNotes = () => {
     if (!report) return;
-    setNoteDraft(sectionNotes[activeSection] || "");
+    const sectionId = activeSectionStore.get();
+    setNotesSectionId(sectionId);
+    setNoteDraft(sectionNotes[sectionId] || "");
     setNotesOpen(true);
   };
 
@@ -1786,8 +1797,8 @@ function App() {
     if (!report) return;
     const next = { ...sectionNotes };
     const clean = noteDraft.trim();
-    if (clean) next[activeSection] = noteDraft;
-    else delete next[activeSection];
+    if (clean) next[notesSectionId] = noteDraft;
+    else delete next[notesSectionId];
     setSectionNotes(next);
     try {
       localStorage.setItem(notesStorageKey, JSON.stringify(next));
@@ -1801,7 +1812,7 @@ function App() {
   const deleteSectionNotes = () => {
     if (!report) return;
     const next = { ...sectionNotes };
-    delete next[activeSection];
+    delete next[notesSectionId];
     setSectionNotes(next);
     setNoteDraft("");
     try {
@@ -1813,7 +1824,7 @@ function App() {
     setNotesOpen(false);
   };
 
-  const currentSectionHasNotes = Boolean(sectionNotes[activeSection]?.trim());
+  const notesSectionHasNotes = Boolean(sectionNotes[notesSectionId]?.trim());
   const reportNoteCount = Object.values(sectionNotes).filter((value) =>
     value?.trim(),
   ).length;
@@ -1847,7 +1858,7 @@ function App() {
   // disable CSS smooth scrolling for the duration of the navigation so a
   // second click is never necessary, even with long lazy-rendered tables.
   const scrollToSection = useCallback(
-    (id: string, behavior: ScrollBehavior = "auto") => {
+    (id: string, behavior: ScrollBehavior = "auto", stickyOffset?: number) => {
       const target = document.getElementById(id);
       if (!target) return;
       const root = document.documentElement;
@@ -1855,7 +1866,10 @@ function App() {
       root.style.scrollBehavior = "auto";
       const targetTop = target.getBoundingClientRect().top + window.scrollY;
       window.scrollTo({
-        top: Math.max(0, targetTop - getStickyHeaderOffset()),
+        // The sticky header height does not change during a navigation, so
+        // callers that scroll repeatedly measure it once (each measurement
+        // forces a synchronous layout of the whole page).
+        top: Math.max(0, targetTop - (stickyOffset ?? getStickyHeaderOffset())),
         behavior: behavior === "smooth" ? "smooth" : "instant",
       });
       root.style.scrollBehavior = previousBehavior;
@@ -1875,13 +1889,13 @@ function App() {
         const visible = entries
           .filter((entry) => entry.isIntersecting)
           .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-        if (visible?.target.id) setActiveSection(visible.target.id);
+        if (visible?.target.id) activeSectionStore.set(visible.target.id);
       },
       { rootMargin: "-18% 0px -68% 0px", threshold: [0, 0.1, 0.25] },
     );
     elements.forEach((element) => observer.observe(element));
     return () => observer.disconnect();
-  }, [navItems, report]);
+  }, [navItems, report, activeSectionStore]);
 
   useEffect(() => {
     return () => navScrollTimersRef.current.forEach(window.clearTimeout);
@@ -1893,22 +1907,30 @@ function App() {
       navScrollTimersRef.current.forEach(window.clearTimeout);
       navScrollTimersRef.current = [];
       navScrollLockRef.current = Date.now() + 1900;
-      setActiveSection(id);
+      activeSectionStore.set(id);
       closeMobileNav();
-      scrollToSection(id);
+      const stickyOffset = getStickyHeaderOffset();
+      scrollToSection(id, "auto", stickyOffset);
       // Recalculate after React commits and after lazy tables/charts settle.
       // These are absolute target measurements, not cumulative offsets.
-      window.requestAnimationFrame(() => scrollToSection(id));
+      window.requestAnimationFrame(() =>
+        scrollToSection(id, "auto", stickyOffset),
+      );
       for (const delay of [100, 300, 700]) {
         navScrollTimersRef.current.push(
-          window.setTimeout(() => scrollToSection(id), delay),
+          window.setTimeout(
+            () => scrollToSection(id, "auto", stickyOffset),
+            delay,
+          ),
         );
       }
     },
-    [closeMobileNav, scrollToSection],
+    [closeMobileNav, scrollToSection, activeSectionStore],
   );
 
-  const applyFilter = (filter: InvestigationFilter) => {
+  // Stable identity (it only uses the state setter) so memoized children that
+  // receive it, such as the findings rows, are not re-rendered needlessly.
+  const applyFilter = useCallback((filter: InvestigationFilter) => {
     setFilters((current) => {
       const existing = current.find((item) => item.key === filter.key);
       if (existing?.value === filter.value) {
@@ -1916,7 +1938,7 @@ function App() {
       }
       return [...current.filter((item) => item.key !== filter.key), filter];
     });
-  };
+  }, []);
 
   const removeFilter = (key: InvestigationFilterKey) =>
     setFilters((current) => current.filter((item) => item.key !== key));
@@ -1958,35 +1980,44 @@ function App() {
   };
 
   useEffect(() => {
-    const url = new URL(window.location.href);
-    (
-      [
-        "service",
-        "port",
-        "deviceClass",
-        "risk",
-        "ip",
-        "connection",
-        "subnet",
-        "zeekState",
-        "manufacturer",
-      ] as InvestigationFilterKey[]
-    ).forEach((key) => url.searchParams.delete(key));
-    filters.forEach((filter) => url.searchParams.set(filter.key, filter.value));
-    if (report && activeSection) url.searchParams.set("section", activeSection);
-    else url.searchParams.delete("section");
-    if (report) {
-      const ordered = ALL_REPORT_SECTION_IDS.filter((id) =>
-        visibleReportSections.has(id),
+    const writeUrl = () => {
+      const activeSection = activeSectionStore.get();
+      const url = new URL(window.location.href);
+      (
+        [
+          "service",
+          "port",
+          "deviceClass",
+          "risk",
+          "ip",
+          "connection",
+          "subnet",
+          "zeekState",
+          "manufacturer",
+        ] as InvestigationFilterKey[]
+      ).forEach((key) => url.searchParams.delete(key));
+      filters.forEach((filter) =>
+        url.searchParams.set(filter.key, filter.value),
       );
-      if (ordered.length === ALL_REPORT_SECTION_IDS.length)
+      if (report && activeSection)
+        url.searchParams.set("section", activeSection);
+      else url.searchParams.delete("section");
+      if (report) {
+        const ordered = ALL_REPORT_SECTION_IDS.filter((id) =>
+          visibleReportSections.has(id),
+        );
+        if (ordered.length === ALL_REPORT_SECTION_IDS.length)
+          url.searchParams.delete("reportSections");
+        else url.searchParams.set("reportSections", ordered.join(","));
+      } else {
         url.searchParams.delete("reportSections");
-      else url.searchParams.set("reportSections", ordered.join(","));
-    } else {
-      url.searchParams.delete("reportSections");
-    }
-    window.history.replaceState({}, "", url);
-  }, [filters, activeSection, report, visibleReportSections]);
+      }
+      window.history.replaceState({}, "", url);
+    };
+    writeUrl();
+    // Keep the ?section= parameter current without re-rendering the report.
+    return activeSectionStore.subscribe(writeUrl);
+  }, [filters, report, visibleReportSections, activeSectionStore]);
 
   useEffect(() => {
     const section = new URLSearchParams(window.location.search).get("section");
@@ -2275,51 +2306,67 @@ function App() {
         </div>
 
         <nav className="sidebar-nav" aria-label="Report sections">
-          {navItems.map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              className={activeSection === item.id ? "active" : ""}
-              aria-current={activeSection === item.id ? "location" : undefined}
-              onClick={() => goToSection(item.id)}
-              title={sidebarCollapsed ? item.label : undefined}
-            >
-              <span className="sidebar-nav-icon">
-                <Icon name={item.icon} />
-              </span>
-              <span className="sidebar-nav-label">{item.label}</span>
-              {item.count !== null && (
-                <span className="sidebar-count">{item.count}</span>
-              )}
-            </button>
-          ))}
+          <ActiveSectionView store={activeSectionStore}>
+            {(activeSection) =>
+              navItems.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={activeSection === item.id ? "active" : ""}
+                  aria-current={
+                    activeSection === item.id ? "location" : undefined
+                  }
+                  onClick={() => goToSection(item.id)}
+                  title={sidebarCollapsed ? item.label : undefined}
+                >
+                  <span className="sidebar-nav-icon">
+                    <Icon name={item.icon} />
+                  </span>
+                  <span className="sidebar-nav-label">{item.label}</span>
+                  {item.count !== null && (
+                    <span className="sidebar-count">{item.count}</span>
+                  )}
+                </button>
+              ))
+            }
+          </ActiveSectionView>
         </nav>
 
         {report && hasSupportedReportVersion && (
           <div className="sidebar-notes-area">
-            <button
-              id="report-notes-action"
-              type="button"
-              className={`sidebar-notes-button ${currentSectionHasNotes ? "has-notes" : ""}`}
-              onClick={openSectionNotes}
-              title={`Notes for ${activeSectionLabel}${currentSectionHasNotes ? " (notes exist)" : ""}`}
-              aria-label={`Notes for ${activeSectionLabel}${currentSectionHasNotes ? ", notes exist" : ""}`}
-            >
-              <span className="sidebar-nav-icon">
-                <Icon name="notes" />
-              </span>
-              <span className="sidebar-notes-copy">
-                <strong>Notes</strong>
-              </span>
-              {currentSectionHasNotes && (
-                <span className="notes-present-dot" aria-hidden="true" />
-              )}
-              {reportNoteCount > 0 && (
-                <span className="sidebar-count notes-count">
-                  {reportNoteCount}
-                </span>
-              )}
-            </button>
+            <ActiveSectionView store={activeSectionStore}>
+              {(activeSection) => {
+                const activeSectionLabel = sectionLabelFor(activeSection);
+                const currentSectionHasNotes = Boolean(
+                  sectionNotes[activeSection]?.trim(),
+                );
+                return (
+                  <button
+                    id="report-notes-action"
+                    type="button"
+                    className={`sidebar-notes-button ${currentSectionHasNotes ? "has-notes" : ""}`}
+                    onClick={openSectionNotes}
+                    title={`Notes for ${activeSectionLabel}${currentSectionHasNotes ? " (notes exist)" : ""}`}
+                    aria-label={`Notes for ${activeSectionLabel}${currentSectionHasNotes ? ", notes exist" : ""}`}
+                  >
+                    <span className="sidebar-nav-icon">
+                      <Icon name="notes" />
+                    </span>
+                    <span className="sidebar-notes-copy">
+                      <strong>Notes</strong>
+                    </span>
+                    {currentSectionHasNotes && (
+                      <span className="notes-present-dot" aria-hidden="true" />
+                    )}
+                    {reportNoteCount > 0 && (
+                      <span className="sidebar-count notes-count">
+                        {reportNoteCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              }}
+            </ActiveSectionView>
           </div>
         )}
       </aside>
@@ -2375,18 +2422,25 @@ function App() {
           {report && hasSupportedReportVersion && (
             <>
               <div className="report-current-section" aria-live="polite">
-                <span className="report-current-section-icon">
-                  <Icon
-                    name={
-                      (
-                        REPORT_SECTION_META[activeSection as ReportSectionId] ||
-                        REPORT_SECTION_META.overview
-                      ).icon
-                    }
-                  />
-                </span>
-                <span>Current section</span>
-                <strong>{activeSectionLabel}</strong>
+                <ActiveSectionView store={activeSectionStore}>
+                  {(activeSection) => (
+                    <>
+                      <span className="report-current-section-icon">
+                        <Icon
+                          name={
+                            (
+                              REPORT_SECTION_META[
+                                activeSection as ReportSectionId
+                              ] || REPORT_SECTION_META.overview
+                            ).icon
+                          }
+                        />
+                      </span>
+                      <span>Current section</span>
+                      <strong>{sectionLabelFor(activeSection)}</strong>
+                    </>
+                  )}
+                </ActiveSectionView>
               </div>
               <div className="panel-grid">
                 {visibleReportSections.has("overview") && (
@@ -2627,13 +2681,7 @@ function App() {
                         <ServiceInventoryPanel
                           serviceCount={report.modules.service_count_panel}
                           otServices={report.modules.ot_services}
-                          implicatedCount={
-                            new Set(
-                              deriveFindings(report)
-                                .map((finding) => finding.service)
-                                .filter(Boolean),
-                            ).size
-                          }
+                          implicatedCount={implicatedServiceCount}
                           filters={filters}
                           onFilter={applyFilter}
                           onSelect={setSelectedEntity}
@@ -4187,8 +4235,11 @@ function App() {
           const firstVisible = ALL_REPORT_SECTION_IDS.find((id) =>
             sections.has(id),
           );
-          if (firstVisible && !sections.has(activeSection as ReportSectionId))
-            setActiveSection(firstVisible);
+          if (
+            firstVisible &&
+            !sections.has(activeSectionStore.get() as ReportSectionId)
+          )
+            activeSectionStore.set(firstVisible);
           setReportCustomizationOpen(false);
         }}
         onExportFull={handleDownloadFullJson}
@@ -4316,7 +4367,7 @@ function App() {
           >
             <header className="section-notes-header">
               <div>
-                <h2 id="section-notes-title">{activeSectionLabel} Notes</h2>
+                <h2 id="section-notes-title">{notesSectionLabel} Notes</h2>
                 <p>
                   Notes are attached to this section of report{" "}
                   <strong>{report.report_id || "current report"}</strong>.
@@ -4337,7 +4388,7 @@ function App() {
                 id="section-notes-text"
                 value={noteDraft}
                 onChange={(event) => setNoteDraft(event.target.value)}
-                placeholder={`Add notes for ${activeSectionLabel}...`}
+                placeholder={`Add notes for ${notesSectionLabel}...`}
                 autoFocus
               />
               <p className="section-notes-hint">
@@ -4347,7 +4398,7 @@ function App() {
             </div>
             <footer className="section-notes-actions">
               <div>
-                {currentSectionHasNotes && (
+                {notesSectionHasNotes && (
                   <button
                     type="button"
                     className="section-notes-delete"

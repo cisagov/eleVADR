@@ -38,3 +38,14 @@ jobs:
       component: frontend
       version: ${{ needs.release-please.outputs.frontend-version }}
     secrets: inherit
+
+  # Releases created with the default GITHUB_TOKEN do not trigger the
+  # `release: published` event, so call the PDF workflow directly.
+  publish-reference-pdfs:
+    needs: release-please
+    if: needs.release-please.outputs.frontend-released == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reference-docs.yml
+    with:
+      release-tag: elevadr-ui@v${{ needs.release-please.outputs.frontend-version }}

@@ -12,6 +12,7 @@ from elevadr_modules.modules._segment_index import most_specific_segment
 MAX_EVIDENCE_ROWS = 50
 NETBIOS_PORTS = {137, 138, 139}
 ESTABLISHED_TCP_STATES = {"SF", "S1", "S2", "S3", "RSTO", "RSTR", "RSTOS0", "RSTRH"}
+UNANSWERED_TCP_STATES = {"S0", "REJ", "RSTOS0", "SH"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,12 +41,14 @@ class NetbiosSmbv1ExposureModule(AnalysisModule):
         allowed_pairs = _pair_set(policy.get("allowed_pairs"))
         allowed_segment_pairs = _segment_pair_set(policy.get("allowed_segment_pairs"))
         require_established_external = _bool(policy.get("require_established_external"), True)
+        require_established_internal = _bool(policy.get("require_established_internal"), True)
         report_cross_segment = _bool(policy.get("report_cross_segment"), True)
         report_external = _bool(policy.get("report_external"), True)
 
         events: list[dict[str, Any]] = []
         netbios_candidates = 0
         external_attempts_not_reachable = 0
+        internal_attempts_not_reachable = 0
         skipped_allowlisted = 0
         skipped_no_segment_context = 0
 
@@ -58,10 +61,12 @@ class NetbiosSmbv1ExposureModule(AnalysisModule):
             event = _event_from_conn(row, "netbios", "port")
             decision = _classify_event(
                 event, segments, allowed_hosts, allowed_pairs, allowed_segment_pairs,
-                report_cross_segment, report_external, require_established_external,
+                report_cross_segment, report_external, require_established_external, require_established_internal,
             )
             if decision == "external_unreachable":
                 external_attempts_not_reachable += 1
+            elif decision == "internal_unreachable":
+                internal_attempts_not_reachable += 1
             elif decision == "allowlisted":
                 skipped_allowlisted += 1
             elif decision == "no_segment":
@@ -84,6 +89,7 @@ class NetbiosSmbv1ExposureModule(AnalysisModule):
                 "cross_segment_events": sum(1 for e in events if e["context_type"] == "cross_segment"),
                 "external_events": sum(1 for e in events if e["context_type"] == "external"),
                 "external_attempts_not_counted_as_reachable": external_attempts_not_reachable,
+                "internal_attempts_not_counted_as_reachable": internal_attempts_not_reachable,
                 "skipped_allowlisted": skipped_allowlisted,
                 "skipped_no_segment_context": skipped_no_segment_context,
             },
@@ -95,6 +101,7 @@ class NetbiosSmbv1ExposureModule(AnalysisModule):
                     "NetBIOS is identified from TCP/UDP ports 137-139; these legacy services are reported only when they cross a configured segment boundary or involve a public IP.",
                     "Cross-segment detection requires configured segment metadata; private addressing alone does not establish a boundary.",
                     "Unanswered Internet TCP probes are not treated as proof of reachable exposure when require_established_external is enabled.",
+                    "An unanswered TCP attempt (SYN with no reply, or a reject) between internal hosts is a probe, not evidence that the service is reachable, when require_established_internal is enabled.",
                     "SMBv1 detection was removed from this module: it depended on smb_cmd.log, which is off by default in stock Zeek and known to drop commands on busy streams. It is not a reliable basis for a security finding.",
                 ],
             },
@@ -102,7 +109,7 @@ class NetbiosSmbv1ExposureModule(AnalysisModule):
         )
 
 
-def _classify_event(event, segments, allowed_hosts, allowed_pairs, allowed_segment_pairs, report_cross_segment, report_external, require_established_external):
+def _classify_event(event, segments, allowed_hosts, allowed_pairs, allowed_segment_pairs, report_cross_segment, report_external, require_established_external, require_established_internal=False):
     source, destination = event["source"], event["destination"]
     if source in allowed_hosts or destination in allowed_hosts or (source, destination) in allowed_pairs:
         return "allowlisted"
@@ -120,6 +127,8 @@ def _classify_event(event, segments, allowed_hosts, allowed_pairs, allowed_segme
         return ""
     if _segment_pair_allowed(src_seg.name, dst_seg.name, allowed_segment_pairs):
         return "allowlisted"
+    if require_established_internal and event.get("protocol") == "tcp" and _probe_unanswered(event.get("connection") or {}):
+        return "internal_unreachable"
     event["source_segment"], event["destination_segment"] = src_seg.name, dst_seg.name
     event["source_role"], event["destination_role"] = src_seg.role, dst_seg.role
     return "cross_segment"
@@ -234,6 +243,17 @@ def _string_set(value):
     if not isinstance(value, list):
         return set()
     return {_text(v) for v in value if _text(v)}
+
+
+def _probe_unanswered(row: dict[str, Any]) -> bool:
+    """True only when the capture shows a TCP attempt that nobody answered (SYN with no reply, or a reject).
+
+    Ambiguous flows (no state, or a mid-stream capture) are not treated as unanswered.
+    """
+    protocol = _text(_first(row, "protocol", "proto")).lower()
+    if protocol != "tcp":
+        return False
+    return _text(_first(row, "connection_state", "conn_state")).upper() in UNANSWERED_TCP_STATES
 
 
 def _observed_reachable(row):

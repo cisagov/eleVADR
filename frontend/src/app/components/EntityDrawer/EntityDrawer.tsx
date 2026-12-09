@@ -8,6 +8,7 @@ import { InvestigationFilter, SelectedEntity } from "../../types/Investigation";
 import { deriveFindings } from "../FindingsPanel/FindingsPanel";
 import PivotValue from "../PivotValue/PivotValue";
 import "./EntityDrawer.css";
+import { findService } from "../../utils/serviceGroups";
 
 interface Props {
   report: ElevadrReport;
@@ -237,12 +238,7 @@ const EntityDrawer: React.FC<Props> = ({
     [service, report],
   );
   const serviceSummary = useMemo(
-    () =>
-      service
-        ? report.modules.service_count_panel.service_connections_count.known_services.find(
-            (item) => item.name === service,
-          )
-        : undefined,
+    () => (service ? findService(report, service) : undefined),
     [service, report],
   );
   const serviceRisks = useMemo(
@@ -1407,7 +1403,8 @@ const EntityDrawer: React.FC<Props> = ({
                   onFilter={onFilter}
                 />
               </DrawerSection>
-              {(finding.eventGroupSize || 0) > 1 || finding.alsoReportedBy?.length ? (
+              {(finding.eventGroupSize || 0) > 1 ||
+              finding.alsoReportedBy?.length ? (
                 <DrawerSection title="Related findings (same underlying event)">
                   {finding.alsoReportedBy?.length ? (
                     <EvidenceList
@@ -1417,7 +1414,8 @@ const EntityDrawer: React.FC<Props> = ({
                       )}
                     />
                   ) : null}
-                  {(finding.eventGroupSize || 0) > 1 && finding.eventGroupKey ? (
+                  {(finding.eventGroupSize || 0) > 1 &&
+                  finding.eventGroupKey ? (
                     <ul className="drawer-list drawer-finding-list">
                       {allFindings
                         .filter(

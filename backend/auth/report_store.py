@@ -35,8 +35,17 @@ def _report_service_count(report: dict[str, Any]) -> int:
     if not isinstance(modules, dict):
         return 0
     panel = modules.get("service_count_panel")
-    if isinstance(panel, dict) and isinstance(panel.get("service_count"), int):
-        return max(0, panel["service_count"])
+    if isinstance(panel, dict):
+        # Distinct names across both groups: right for reports where unnamed services were also listed under
+        # "known" (older builds) and for current reports where the two groups are separate.
+        grouped = panel.get("service_connections_count")
+        if isinstance(grouped, dict):
+            known, unknown = grouped.get("known_services"), grouped.get("unknown_services")
+            if isinstance(known, list) and isinstance(unknown, dict) and (known or unknown):
+                names = {str(item.get("name")) for item in known if isinstance(item, dict) and item.get("name")}
+                return len(names | {str(name) for name in unknown})
+        if isinstance(panel.get("service_count"), int):
+            return max(0, panel["service_count"])
     panel = modules.get("service_panel")
     if isinstance(panel, dict):
         known, unknown = panel.get("num_known_services"), panel.get("num_unknown_services")
@@ -46,21 +55,25 @@ def _report_service_count(report: dict[str, Any]) -> int:
 
 
 def _report_connection_count(report: dict[str, Any]) -> int:
-    """Count observed connection records, not finding connection pairs."""
+    """Count observed connection records, not finding connection pairs.
+
+    The summary counts every connection in the capture, while the connection list can be limited to the most
+    relevant ones, so the summary is preferred and the list length is the fallback.
+    """
     modules = report.get("modules")
     if not isinstance(modules, dict):
         return 0
     panel = modules.get("connection_success_panel")
     if isinstance(panel, dict):
-        records = panel.get("connections")
-        if isinstance(records, list):
-            return len(records)
         summary = panel.get("summary")
         if isinstance(summary, dict):
             successful = summary.get("successful_count")
             unsuccessful = summary.get("unsuccessful_count")
             if isinstance(successful, int) and isinstance(unsuccessful, int):
                 return max(0, successful + unsuccessful)
+        records = panel.get("connections")
+        if isinstance(records, list):
+            return len(records)
     return 0
 
 

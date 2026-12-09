@@ -110,6 +110,16 @@ function normalizeModules(value: unknown, warnings: string[]): Modules {
     },
     device_panel: {
       hosts: numberValue(devicePanel.hosts),
+      ...(devicePanel.observed_hosts !== undefined &&
+      Number.isFinite(Number(devicePanel.observed_hosts))
+        ? { observed_hosts: numberValue(devicePanel.observed_hosts) }
+        : {}),
+      ...(devicePanel.inventory_only_hosts !== undefined &&
+      Number.isFinite(Number(devicePanel.inventory_only_hosts))
+        ? {
+            inventory_only_hosts: numberValue(devicePanel.inventory_only_hosts),
+          }
+        : {}),
       ot_hosts: numberValue(first(devicePanel, "ot_hosts", "otHosts")),
       it_hosts: numberValue(first(devicePanel, "it_hosts", "itHosts")),
       edge_hosts: numberValue(first(devicePanel, "edge_hosts", "edgeHosts")),
@@ -144,6 +154,25 @@ function normalizeModules(value: unknown, warnings: string[]): Modules {
           unknown_services: record(
             first(raw, "unknown_services", "unknownServices"),
           ) as Record<string, number>,
+          ...(Object.keys(
+            record(
+              first(
+                raw,
+                "unanswered_probe_services",
+                "unansweredProbeServices",
+              ),
+            ),
+          ).length > 0
+            ? {
+                unanswered_probe_services: record(
+                  first(
+                    raw,
+                    "unanswered_probe_services",
+                    "unansweredProbeServices",
+                  ),
+                ) as Record<string, number>,
+              }
+            : {}),
         };
       })(),
     },
@@ -155,6 +184,30 @@ function normalizeModules(value: unknown, warnings: string[]): Modules {
         unsuccessful_count: numberValue(
           first(connectionSummary, "unsuccessful_count", "unsuccessfulCount"),
         ),
+        ...(Number.isFinite(
+          Number(
+            first(
+              connectionSummary,
+              "unique_connection_count",
+              "uniqueConnectionCount",
+            ),
+          ),
+        ) &&
+        first(
+          connectionSummary,
+          "unique_connection_count",
+          "uniqueConnectionCount",
+        ) !== undefined
+          ? {
+              unique_connection_count: numberValue(
+                first(
+                  connectionSummary,
+                  "unique_connection_count",
+                  "uniqueConnectionCount",
+                ),
+              ),
+            }
+          : {}),
         by_state: record(
           first(connectionSummary, "by_state", "byState"),
         ) as Record<string, number>,
@@ -198,6 +251,8 @@ function normalizeModules(value: unknown, warnings: string[]): Modules {
     ) as Modules["ot_services"],
   };
 
+  repairServiceGroups(normalized);
+
   const requiredKeys = Object.keys(defaults) as (keyof Modules)[];
   for (const key of requiredKeys) {
     if (source[key] === undefined && source[toCamelCase(key)] === undefined) {
@@ -207,6 +262,39 @@ function normalizeModules(value: unknown, warnings: string[]): Modules {
     }
   }
   return normalized;
+}
+
+// Services Zeek could not name look like "tcp/4444", "udp/5353" or "unknown".
+const UNNAMED_SERVICE = /^(tcp\/|udp\/|unknown)/;
+
+/**
+ * Reports written by older builds listed unnamed services (tcp/4444, ...) under "known" and then counted them
+ * again as "unknown", so the Services total (known + unknown) counted them twice and "known" included them.
+ * Signature: unnamed names inside the known list while the unknown group is empty. They are moved to the unknown
+ * group and the counts recomputed. Reports in the current layout never match, so this changes nothing for them.
+ */
+function repairServiceGroups(modules: Modules): void {
+  const grouped = modules.service_count_panel.service_connections_count;
+  if (Object.keys(grouped.unknown_services).length > 0) return;
+  const unnamed = grouped.known_services.filter((service) =>
+    UNNAMED_SERVICE.test(String(service.name)),
+  );
+  if (unnamed.length === 0) return;
+  const named = grouped.known_services.filter(
+    (service) => !UNNAMED_SERVICE.test(String(service.name)),
+  );
+  const unknown: Record<string, number> = {};
+  for (const service of unnamed) {
+    const name = String(service.name);
+    unknown[name] = (unknown[name] ?? 0) + numberValue(service.count);
+  }
+  grouped.known_services = named;
+  grouped.unknown_services = unknown;
+  const namedCount = new Set(named.map((service) => String(service.name))).size;
+  const unknownCount = Object.keys(unknown).length;
+  modules.service_panel.num_known_services = namedCount;
+  modules.service_panel.num_unknown_services = unknownCount;
+  modules.service_count_panel.service_count = namedCount + unknownCount;
 }
 
 function toCamelCase(value: string): string {

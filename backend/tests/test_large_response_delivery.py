@@ -90,3 +90,20 @@ def test_an_ordinary_report_is_logged_quietly_and_a_huge_one_loudly(caplog) -> N
 
 def test_a_report_that_cannot_be_measured_never_fails_the_analysis() -> None:
     server._log_report_delivery("job3", "odd.pcap", {"arch_insights": {"analysis_provenance": {"report_limits": {"connections": "not a mapping"}}}})
+
+
+def test_a_context_that_does_not_match_the_capture_is_called_out_in_the_console(caplog) -> None:
+    def report(hosts: int, inventory_only: int) -> dict:
+        return {"modules": {"device_panel": {"hosts": hosts, "inventory_only_hosts": inventory_only}}, "arch_insights": {"analysis_provenance": {}}}
+
+    with caplog.at_level(logging.INFO, logger="elevadr.server"):
+        server._log_report_delivery("job4", "small.pcap", report(10135, 10123))
+        mismatch = caplog.records[-1]
+        server._log_report_delivery("job5", "fine.pcap", report(100, 10))
+        fine = caplog.records[-1]
+        server._log_report_delivery("job6", "older.pcap", {"modules": {"device_panel": {"hosts": 50}}, "arch_insights": {"analysis_provenance": {}}})
+        older = caplog.records[-1]
+    assert mismatch.levelno == logging.WARNING
+    assert "10,123 of 10,135 hosts exist only in the Detection Context asset list" in mismatch.getMessage()
+    assert fine.levelno == logging.INFO and "Detection Context" not in fine.getMessage()
+    assert older.levelno == logging.INFO and "Detection Context" not in older.getMessage()  # reports without the split say nothing

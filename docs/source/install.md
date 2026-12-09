@@ -40,6 +40,107 @@ docker info
 
 ---
 
+## Automated setup ##
+
+Both scripts tell you what the next step will do and wait for a key press
+before doing it (press any key to continue, or Q to quit). Quitting changes
+nothing further, and running the script again continues where it stopped.
+Use `-Yes` (Windows) or `--yes` (Linux) to skip the key presses for
+unattended runs.
+
+### Windows ###
+
+On a new Windows computer, copy the eleVADR folder to it and double-click
+`Setup_eleVADR.bat` (it runs `Install-eleVADR.ps1`). The script:
+
+1. Checks for Python 3.12+, Node.js 22.22.3+ (the Node 22 line) and Docker
+   Desktop, and installs what is missing (winget where available, otherwise
+   checksum-verified downloads). Windows shows one permission prompt for this.
+2. Starts Docker Desktop and waits for the engine.
+3. Removes a `.elevadr-platform.env` left over from another computer (only
+   when this computer has no eleVADR database yet) so fresh secrets are made.
+4. Runs `first_run_elevadr.bat`, which asks for the administrator password.
+5. Pre-pulls the Zeek image, runs `start_elevadr.bat`, waits for the app, and
+   opens `http://127.0.0.1:5173/`.
+
+It is safe to run again; each step checks first and skips what is done.
+Some things stay manual by design: the Windows permission prompt, typing the
+administrator password, accepting Docker Desktop's first-run agreement, and a
+restart if Docker Desktop asks for one. The Docker Subscription Service
+Agreement applies to Docker Desktop, so the script asks you to confirm before
+installing it; IT-managed rollouts can pass `-AcceptDockerLicense`.
+
+Options (run `powershell -ExecutionPolicy Bypass -File Install-eleVADR.ps1 ...`):
+
+| Option | Effect |
+| --- | --- |
+| `-Yes` | Do not wait for a key press before each step |
+| `-CheckOnly` | Report what is installed and missing; change nothing |
+| `-NoStart` | Set up but do not start the app |
+| `-NoBrowser` | Do not open the browser at the end |
+| `-InPlace` | Never copy the folder, even from OneDrive or Dropbox |
+| `-InstallRoot PATH` | Where to copy it when it is in a synced folder (default `C:\eleVADR`) |
+| `-AcceptDockerLicense` | Skip the Docker license question |
+
+If the folder is inside OneDrive, Dropbox or similar, the script copies it to
+`C:\eleVADR` (leaving out secrets, saved data and caches) and sets up there.
+A log of each run is written to `%TEMP%\eleVADR-setup-<time>.log`.
+
+The script cannot work around locked-down machines: if software installation
+is blocked by policy, ask IT to install Python 3.12, Node.js 22 and Docker
+Desktop, then run it again. The manual steps below always work.
+
+### Linux ###
+
+Linux support is newer and less exercised than Windows. Copy the eleVADR
+folder to the computer and, from inside it, run:
+
+```bash
+bash elevadr.sh
+```
+
+It needs a glibc-based distribution (not Alpine), an x86-64 or ARM64 CPU,
+and `curl` or `wget`. The steps match Windows:
+
+1. Checks for the Python 3.12 environment, Node.js 22.22.3+ and Docker with
+   the compose plugin.
+2. Installs what is missing. Python 3.12 goes into `.venv` using the `uv`
+   tool (a pinned, checksum-verified download kept in `.tools`; it uses the
+   computer's Python 3.12 if there is one, otherwise downloads one), and
+   Node.js 22 goes into `.tools/node` (checked against nodejs.org's published
+   checksum). Neither needs administrator rights or changes the system.
+   Docker Engine is installed with Docker's official script and needs `sudo`;
+   this is automatic only on Debian, Ubuntu, Fedora and RHEL-family systems,
+   so on others install Docker Engine and the compose plugin first.
+3. Starts the Docker service. If you were just added to the `docker` group
+   the script continues with it applied; in new terminals you may need to
+   log out and back in once.
+4. Runs first-run setup (packages checked against fixed hashes, `npm ci`, the
+   database, the administrator account, and sign-in) and pre-pulls Zeek.
+5. Starts the backend and web interface in the background (logs in
+   `.elevadr-run/`), waits for them, and opens the browser if a desktop is
+   available.
+
+Options for `bash elevadr.sh setup`: `--yes` (no key presses), `--check-only`,
+`--no-start`, `--no-browser`. Day-to-day commands replace the Windows `.bat`
+files:
+
+| Command | Windows equivalent |
+| --- | --- |
+| `bash elevadr.sh start` | `start_elevadr.bat` |
+| `bash elevadr.sh stop` | `stop_elevadr.bat` |
+| `bash elevadr.sh status` | (none) |
+| `bash elevadr.sh create-user NAME --role admin` | `create_elevadr_user.bat` |
+| `bash elevadr.sh first-run` | `first_run_elevadr.bat` |
+| `bash elevadr.sh prepare-zeek` | `prepare_zeek_runtime.bat` |
+| `bash elevadr.sh db-start` / `db-stop` | `start_elevadr_database.bat` / `stop_elevadr_database.bat` |
+| `bash elevadr.sh check` | the deployment preflight |
+
+Backup and restore (`backup_elevadr.bat`, `restore_elevadr.bat`) and the
+regression gates have only Windows versions today.
+
+---
+
 ## Fresh clone setup ##
 
 ### 1. Clone the repository ###
@@ -72,8 +173,9 @@ which step to fix. It performs these steps:
 
 1. Runs the deployment preflight (Python, Node, npm, Docker, and
    required package files).
-2. Installs the backend requirements from
-   `backend\requirements-platform.txt` with `pip`.
+2. Installs the backend requirements from the hash-verified
+   `backend\requirements-platform.lock.txt` with
+   `pip install --require-hashes`.
 3. Installs the frontend from `frontend\package-lock.json` with
    `npm ci`.
 4. Runs `setup_elevadr_database.bat`, which generates
@@ -230,10 +332,10 @@ or newer within the Node 22 line. Install a supported 22.x release.
 
 **`Cannot find module ... vite`, or the frontend does not start.**
 `frontend\node_modules` is missing or incomplete. From `frontend`, run
-`npm ci` (or rerun `first_run_elevadr.bat`). Use npm for the local
-platform. The `pnpm-lock.yaml` file is used by CI and the
-documentation build, and mixing installers in one `node_modules` folder
-can leave it broken.
+`npm ci` (or rerun `first_run_elevadr.bat`). npm and
+`package-lock.json` are the only supported installer, locally and in CI.
+Installing with another tool into the same `node_modules` folder can
+leave it broken.
 
 **`start_elevadr.bat` reports that port 5173 or 8765 is occupied.**
 Another program is using the port. Close it, or stop it from Task

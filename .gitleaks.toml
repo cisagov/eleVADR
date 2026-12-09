@@ -1,0 +1,19 @@
+# gitleaks configuration for eleVADR (used by .github/workflows/ci.yml).
+# Start from the upstream default rule set and allowlist only the two known
+# false positives below. Do not allowlist .elevadr-platform.env: it holds real
+# generated secrets and must never be committed (it is in .gitignore).
+
+title = "eleVADR gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Throwaway JWT secret used by the auth unit tests"
+targetRules = ["generic-api-key"]
+paths = ['''backend/tests/test_auth_foundation\.py''']
+
+[[allowlists]]
+description = "UI schema field named 'key' (a property name, not a credential)"
+targetRules = ["generic-api-key"]
+paths = ['''frontend/src/app/components/DetectionConfiguration/advancedPolicySchema\.ts''']

@@ -26,6 +26,8 @@ export interface DerivedFinding {
   contextEvidence?: string[];
   suppressionGuidance?: string[];
   tags?: string[];
+  /** The detector depends on time but the capture has no real timestamps, so this finding is not reliable. */
+  timingUnreliable?: boolean;
   /** Shared by findings that describe the same underlying event (cross-module correlation). */
   eventGroupKey?: string;
   eventGroupSize?: number;
@@ -335,9 +337,10 @@ function eventGroupFields(
 }
 
 /** One row per underlying event: keeps the first (highest-priority) finding of each group. */
-export function groupRelatedFindings(
-  findings: DerivedFinding[],
-): { rows: DerivedFinding[]; hidden: Map<string, number> } {
+export function groupRelatedFindings(findings: DerivedFinding[]): {
+  rows: DerivedFinding[];
+  hidden: Map<string, number>;
+} {
   const seen = new Set<string>();
   const hidden = new Map<string, number>();
   const rows: DerivedFinding[] = [];
@@ -357,7 +360,21 @@ export function groupRelatedFindings(
   return { rows, hidden };
 }
 
+// Many panels derive findings from the same report, and each derivation walks
+// every detector result (about 20 ms for a 2,000-finding report). Compute it
+// once per report object. The array is frozen so that an in-place sort or push
+// by any caller fails loudly instead of corrupting the shared result.
+const derivedFindingsCache = new WeakMap<object, DerivedFinding[]>();
+
 export function deriveFindings(report: ElevadrReport): DerivedFinding[] {
+  const cached = derivedFindingsCache.get(report);
+  if (cached) return cached;
+  const derived = Object.freeze(computeFindings(report)) as DerivedFinding[];
+  derivedFindingsCache.set(report, derived);
+  return derived;
+}
+
+function computeFindings(report: ElevadrReport): DerivedFinding[] {
   const findings: DerivedFinding[] = [];
   const detectorFindings = report.arch_insights?.detector_findings;
   if (Array.isArray(detectorFindings)) {
@@ -431,6 +448,7 @@ export function deriveFindings(report: ElevadrReport): DerivedFinding[] {
         contextEvidence: contextEvidenceForFinding(report, item, devices),
         suppressionGuidance: policyGuidance(moduleId),
         tags: textList(item.tags),
+        ...(item.timing_unreliable === true ? { timingUnreliable: true } : {}),
         ...eventGroupFields(item),
       });
     });
@@ -579,6 +597,133 @@ function downloadCsv(findings: DerivedFinding[], reportId: string) {
   URL.revokeObjectURL(url);
 }
 
+interface FindingRowProps {
+  finding: DerivedFinding;
+  filters: InvestigationFilter[];
+  onFilter: (filter: InvestigationFilter) => void;
+  onSelect: (entity: SelectedEntity) => void;
+  /** Related findings folded into this one (only when grouping is on). */
+  hiddenCount?: number;
+}
+
+// Memoized so that "Show more findings" renders only the newly revealed rows
+// instead of every row already on screen (which made each click slower than
+// the last and left thousands of rows re-rendering on any filter change).
+const FindingRow = React.memo(function FindingRow({
+  finding,
+  filters,
+  onFilter,
+  onSelect,
+  hiddenCount,
+}: FindingRowProps) {
+  return (
+    <tr
+      className="clickable-row"
+      onClick={() => onSelect({ type: "finding", id: finding.id })}
+      tabIndex={0}
+      role="button"
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSelect({ type: "finding", id: finding.id });
+        }
+      }}
+    >
+      <td>
+        <span className={`severity-badge severity-${finding.severity}`}>
+          {finding.severity}
+        </span>
+      </td>
+      <td>
+        <div className="finding-title">
+          {finding.title}
+          <small>{finding.summary}</small>
+          {(finding.eventGroupSize || 0) > 1 && (
+            <small
+              className="related-badge"
+              title={`Same underlying event as ${(finding.eventGroupSize || 1) - 1} other finding(s), reported by: ${(finding.eventGroupModules || []).join(", ")}`}
+            >
+              Related: {finding.eventGroupSize} findings across{" "}
+              {(finding.eventGroupModules || []).length} module
+              {(finding.eventGroupModules || []).length === 1 ? "" : "s"}
+              {hiddenCount ? ` · +${hiddenCount} hidden` : ""}
+            </small>
+          )}
+          {finding.timingUnreliable && (
+            <small
+              className="related-badge timing-badge"
+              title="This capture has no real timestamps, so durations, rates, baselines and 'within N seconds' logic are not meaningful."
+            >
+              Timing unreliable: this capture has no real timestamps
+            </small>
+          )}
+          {finding.alsoReportedBy?.length ? (
+            <small className="related-badge">
+              Also detected by{" "}
+              {finding.alsoReportedBy.map((entry) => entry.moduleId).join(", ")}
+            </small>
+          ) : null}
+        </div>
+      </td>
+      <td>
+        <div className="finding-entities">
+          {finding.ip && (
+            <PivotValue
+              filter={{
+                key: "ip",
+                value: finding.ip!,
+                label: "Device",
+              }}
+              filters={filters}
+              onFilter={onFilter}
+            >
+              {finding.ip}
+            </PivotValue>
+          )}
+          {finding.service && (
+            <PivotValue
+              filter={{
+                key: "service",
+                value: finding.service!,
+                label: "Service",
+              }}
+              filters={filters}
+              onFilter={onFilter}
+            >
+              {finding.service}
+            </PivotValue>
+          )}
+        </div>
+      </td>
+      <td>
+        <div className="finding-evidence-cell">
+          <span>{finding.detectionBasis || finding.evidence}</span>
+          {finding.confidence && (
+            <small
+              className={`confidence-badge confidence-${finding.confidence.toLowerCase()}`}
+            >
+              {finding.confidence} confidence
+            </small>
+          )}
+        </div>
+      </td>
+      <td>{finding.count?.toLocaleString() ?? "—"}</td>
+      <td>
+        <button
+          type="button"
+          className="inspect-button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onSelect({ type: "finding", id: finding.id });
+          }}
+        >
+          Why flagged?
+        </button>
+      </td>
+    </tr>
+  );
+});
+
 interface Props {
   report: ElevadrReport;
   filters: InvestigationFilter[];
@@ -598,6 +743,20 @@ const FindingsPanel: React.FC<Props> = ({
   const [severity, setSeverity] = useState("all");
   const [sort, setSort] = useState<"priority" | "count" | "title">("priority");
   const [groupRelated, setGroupRelated] = useState(false);
+  // Collapse back to the first page whenever the view changes. Otherwise a
+  // filter change after expanding the list would mount thousands of rows.
+  const viewKey = [
+    query,
+    severity,
+    sort,
+    groupRelated,
+    filters.map((item) => `${item.key}:${item.value}`).join(","),
+  ].join("|");
+  const [limitViewKey, setLimitViewKey] = useState(viewKey);
+  if (limitViewKey !== viewKey) {
+    setLimitViewKey(viewKey);
+    setLimit(12);
+  }
   const findings = useMemo(() => deriveFindings(report), [report]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -787,117 +946,18 @@ const FindingsPanel: React.FC<Props> = ({
                 </thead>
                 <tbody>
                   {shown.slice(0, limit).map((finding) => (
-                    <tr
+                    <FindingRow
                       key={finding.id}
-                      className="clickable-row"
-                      onClick={() =>
-                        onSelect({ type: "finding", id: finding.id })
+                      finding={finding}
+                      filters={filters}
+                      onFilter={onFilter}
+                      onSelect={onSelect}
+                      hiddenCount={
+                        groupRelated && finding.eventGroupKey
+                          ? grouping.hidden.get(finding.eventGroupKey)
+                          : undefined
                       }
-                      tabIndex={0}
-                      role="button"
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          onSelect({ type: "finding", id: finding.id });
-                        }
-                      }}
-                    >
-                      <td>
-                        <span
-                          className={`severity-badge severity-${finding.severity}`}
-                        >
-                          {finding.severity}
-                        </span>
-                      </td>
-                      <td>
-                        <div className="finding-title">
-                          {finding.title}
-                          <small>{finding.summary}</small>
-                          {(finding.eventGroupSize || 0) > 1 && (
-                            <small
-                              className="related-badge"
-                              title={`Same underlying event as ${(finding.eventGroupSize || 1) - 1} other finding(s), reported by: ${(finding.eventGroupModules || []).join(", ")}`}
-                            >
-                              Related: {finding.eventGroupSize} findings across{" "}
-                              {(finding.eventGroupModules || []).length} module
-                              {(finding.eventGroupModules || []).length === 1
-                                ? ""
-                                : "s"}
-                              {groupRelated &&
-                                finding.eventGroupKey &&
-                                grouping.hidden.get(finding.eventGroupKey)
-                                ? ` · +${grouping.hidden.get(finding.eventGroupKey)} hidden`
-                                : ""}
-                            </small>
-                          )}
-                          {finding.alsoReportedBy?.length ? (
-                            <small className="related-badge">
-                              Also detected by{" "}
-                              {finding.alsoReportedBy
-                                .map((entry) => entry.moduleId)
-                                .join(", ")}
-                            </small>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="finding-entities">
-                          {finding.ip && (
-                            <PivotValue
-                              filter={{
-                                key: "ip",
-                                value: finding.ip!,
-                                label: "Device",
-                              }}
-                              filters={filters}
-                              onFilter={onFilter}
-                            >
-                              {finding.ip}
-                            </PivotValue>
-                          )}
-                          {finding.service && (
-                            <PivotValue
-                              filter={{
-                                key: "service",
-                                value: finding.service!,
-                                label: "Service",
-                              }}
-                              filters={filters}
-                              onFilter={onFilter}
-                            >
-                              {finding.service}
-                            </PivotValue>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="finding-evidence-cell">
-                          <span>
-                            {finding.detectionBasis || finding.evidence}
-                          </span>
-                          {finding.confidence && (
-                            <small
-                              className={`confidence-badge confidence-${finding.confidence.toLowerCase()}`}
-                            >
-                              {finding.confidence} confidence
-                            </small>
-                          )}
-                        </div>
-                      </td>
-                      <td>{finding.count?.toLocaleString() ?? "—"}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="inspect-button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onSelect({ type: "finding", id: finding.id });
-                          }}
-                        >
-                          Why flagged?
-                        </button>
-                      </td>
-                    </tr>
+                    />
                   ))}
                 </tbody>
               </table>

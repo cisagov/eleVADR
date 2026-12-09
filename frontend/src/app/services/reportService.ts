@@ -1,4 +1,5 @@
 import { authenticatedFetch } from "./authService";
+import { readJsonResponse } from "../utils/parseJsonOffThread";
 
 export interface SavedReportSummary {
   reportId: string;
@@ -60,7 +61,8 @@ export async function loadSavedReport(reportId: string): Promise<unknown> {
     { cache: "no-store" },
   );
   if (!response.ok) throw new Error(await message(response));
-  const payload = (await response.json()) as { report?: unknown };
+  // A saved report can be tens of MB; parse it off the main thread.
+  const payload = await readJsonResponse<{ report?: unknown }>(response);
   return payload.report;
 }
 

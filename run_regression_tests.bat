@@ -12,6 +12,19 @@ echo ============================================================
 if "%ELEVADR_ALLOW_MISSING_FROZEN%"=="1" echo NOTE: ELEVADR_ALLOW_MISSING_FROZEN=1, missing frozen captures will be waived.
 echo.
 
+rem Several backend tests and step 23 run Node scripts that need the frontend TypeScript compiler.
+where node >nul 2>&1
+if errorlevel 1 (
+  echo ERROR: Node.js was not found on PATH. Install Node 22.22.3 or newer within the Node 22 line.
+  goto :fail
+)
+if not exist "%ROOT%frontend\node_modules\typescript\package.json" (
+  echo ERROR: Frontend dependencies are missing or incomplete: frontend\node_modules\typescript was not found.
+  echo        Run first_run_elevadr.bat, or run npm ci inside the frontend folder.
+  echo        If frontend\node_modules already exists, delete it first. Keep the repo outside OneDrive.
+  goto :fail
+)
+
 echo [0/26] Ensuring generated regression fixtures exist
 python -m backend.regression.ensure_fixtures
 echo.
