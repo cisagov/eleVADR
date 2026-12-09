@@ -1,0 +1,8 @@
+---
+# Used only when this computer's Docker cannot start MongoDB with the 'no-new-privileges' setting
+# (the container fails with "exec ... operation not permitted"). elevadr.sh adds it after asking, and
+# remembers the choice in .elevadr-no-new-privileges-off. Everything else stays as in docker-compose.mongodb.yml:
+# MongoDB still listens on 127.0.0.1 only and still requires a password.
+services:
+  mongodb:
+    security_opt: !reset []

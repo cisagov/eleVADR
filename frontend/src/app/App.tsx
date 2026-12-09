@@ -10,6 +10,7 @@ import "./saved-report-interactions.css";
 import "./pcap-icon-actions.css";
 import "./dhs-cisa-theme.css";
 import "./dhs-a11y-hardening.css";
+import cisaSealUrl from "./assets/cisa-seal.svg";
 import { ElevadrReport } from "./types/Report";
 import {
   ActiveSectionView,
@@ -2120,19 +2121,11 @@ function App() {
               aria-label="Return to eleVADR welcome screen"
               title="Return to welcome screen"
             >
-              <img
-                className="cisa-logo"
-                src="https://upload.wikimedia.org/wikipedia/commons/6/6d/Seal_of_Cybersecurity_and_Infrastructure_Security_Agency.svg"
-                alt=""
-              />
+              <img className="cisa-logo" src={cisaSealUrl} alt="" />
             </button>
           ) : (
             <div className="cisa-branding" aria-hidden="true">
-              <img
-                className="cisa-logo"
-                src="https://upload.wikimedia.org/wikipedia/commons/6/6d/Seal_of_Cybersecurity_and_Infrastructure_Security_Agency.svg"
-                alt=""
-              />
+              <img className="cisa-logo" src={cisaSealUrl} alt="" />
             </div>
           )}
           {report ? (
@@ -2899,7 +2892,7 @@ function App() {
             </h1>
             <img
               className="welcome-cisa-logo"
-              src="https://upload.wikimedia.org/wikipedia/commons/6/6d/Seal_of_Cybersecurity_and_Infrastructure_Security_Agency.svg"
+              src={cisaSealUrl}
               alt="Cybersecurity and Infrastructure Security Agency"
             />
             <p

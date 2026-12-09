@@ -20,6 +20,8 @@ VENV="${ROOT}/.venv"
 RUN_DIR="${ROOT}/.elevadr-run"
 ENV_FILE="${ROOT}/.elevadr-platform.env"
 COMPOSE_FILE="${ROOT}/docker-compose.mongodb.yml"
+COMPAT_COMPOSE_FILE="${ROOT}/docker-compose.mongodb.compat.yml"
+COMPAT_FLAG="${ROOT}/.elevadr-no-new-privileges-off"
 PY="${VENV}/bin/python"
 
 PY_VERSION="3.12"
@@ -281,7 +283,9 @@ check_components() {
   if [[ $NODE_OK -eq 1 ]]; then
     ok "Node.js ${NODE_FOUND}"
   elif [[ $NODE_TOO_NEW -eq 1 ]]; then
-    die "Node.js ${NODE_FOUND} is installed, but eleVADR needs the Node ${NODE_MAJOR} line (${MIN_NODE} or newer; 23 and later are rejected). Remove it or put Node ${NODE_MAJOR} first on your PATH, then run this again."
+    # Leave the newer Node alone: eleVADR gets its own Node 22 in .tools/node, which is put first on PATH.
+    note "Node.js ${NODE_FOUND} is installed, but eleVADR needs the Node ${NODE_MAJOR} line (23 and later are rejected). Your Node.js is left as it is; eleVADR will use its own Node.js ${NODE_MAJOR}"
+    MISSING+=("node")
   else
     note "Node.js ${NODE_MAJOR} (${MIN_NODE} or newer) is missing"
     MISSING+=("node")
@@ -325,6 +329,7 @@ ensure_uv() {
 }
 
 install_python_env() {
+  use_system_certificates
   ensure_uv
   info "Creating the Python ${PY_VERSION} environment in ${VENV} (downloads Python if this computer does not have it)"
   UV_PYTHON_INSTALL_DIR="${TOOLS}/python" "$UV_BIN" venv --python "$PY_VERSION" --python-preference system "$VENV"
@@ -405,18 +410,102 @@ install_components() {
 # ------------------------------------------------------------------------------------------------
 # Docker
 # ------------------------------------------------------------------------------------------------
+# True when the account is in the 'docker' group (the group may not apply to this shell yet).
+in_docker_group() {
+  id -nG "$USER" 2> /dev/null | tr ' ' '\n' | grep -qx docker || getent group docker | grep -qw "$USER"
+}
+
 # After docker group membership is added the current shell does not have it yet; run the rest under it.
+# An account that is not in the group yet is added (the group is created if it is missing), after asking,
+# so no log out is needed. On failure DOCKER_PERMISSION_WHY says which condition stopped it.
+DOCKER_PERMISSION_WHY=""
 reexec_with_docker_group() {
-  if [[ -n ${ELEVADR_IN_DOCKER_GROUP:-} ]] || ! have sg; then
+  if [[ -n ${ELEVADR_IN_DOCKER_GROUP:-} ]]; then
+    DOCKER_PERMISSION_WHY="it was already retried with the 'docker' group applied and Docker still refused"
     return 1
   fi
-  if ! id -nG "$USER" 2> /dev/null | tr ' ' '\n' | grep -qx docker && ! getent group docker | grep -qw "$USER"; then
+  if ! have sg; then
+    DOCKER_PERMISSION_WHY="the 'sg' command is not available to apply the group"
     return 1
+  fi
+  if ! in_docker_group; then
+    if [[ $EUID -eq 0 ]]; then
+      DOCKER_PERMISSION_WHY="this is running as root, which should not need the group"
+      return 1
+    fi
+    local make_group=0
+    getent group docker > /dev/null 2>&1 || make_group=1
+    confirm_step "Allow your account to use Docker" \
+      "Docker is running, but only members of the 'docker' group may use it, and '${USER}' is not one yet" \
+      "$([[ $make_group -eq 1 ]] && echo "Create the 'docker' group, then add" || echo "Add") '${USER}' to it (may ask for your sudo password)" \
+      "This lets this account control Docker, which is the same as having administrator rights on this computer"
+    if [[ $make_group -eq 1 ]]; then
+      as_root groupadd docker || {
+        DOCKER_PERMISSION_WHY="the 'docker' group could not be created"
+        return 1
+      }
+    fi
+    as_root usermod -aG docker "$USER" || {
+      DOCKER_PERMISSION_WHY="adding ${USER} to the 'docker' group failed"
+      return 1
+    }
+    ok "Added ${USER} to the 'docker' group"
   fi
   note "Continuing with Docker permissions applied."
   local cmd
   cmd="$(printf '%q ' env ELEVADR_IN_DOCKER_GROUP=1 bash "${BASH_SOURCE[0]}" "${ORIGINAL_ARGS[@]}")"
   exec sg docker -c "$cmd"
+}
+
+# Stops with advice, including what the system reports, when Docker refuses this account.
+die_docker_permission() {
+  local sock="/var/run/docker.sock" detail=""
+  if [[ -e $sock ]]; then
+    detail="  The Docker socket is $(stat -c '%U:%G mode %a' "$sock" 2> /dev/null || echo unknown); this account's groups: $(id -nG 2> /dev/null || echo unknown)."
+  else
+    detail="  The Docker socket ${sock} was not found; Docker may be installed another way (snap, rootless, or a remote host)."
+  fi
+  die "Docker is running, but your account is not allowed to use it yet${DOCKER_PERMISSION_WHY:+ (${DOCKER_PERMISSION_WHY})}. Log out of Linux and back in (so the 'docker' group applies), then run this again.
+${detail}"
+}
+
+DOCKER_SOCKET="/var/run/docker.sock"
+
+# Docker started before the 'docker' group existed leaves its socket owned by root, so group membership does not
+# help. Restarting the service re-creates the socket with the 'docker' group; failing that, hand it over directly.
+# Returns 1 when the socket's group is not the problem.
+fix_docker_socket_group() {
+  [[ -S $DOCKER_SOCKET ]] || return 1
+  local owner_group
+  owner_group="$(stat -c %G "$DOCKER_SOCKET" 2> /dev/null || true)"
+  [[ -n $owner_group && $owner_group != docker ]] || return 1
+  confirm_step "Fix who may use Docker" \
+    "Docker's socket belongs to the group '${owner_group}', not 'docker', so being in the 'docker' group does not help (this happens when Docker started before that group existed)" \
+    "Restart the Docker service so its socket is given to the 'docker' group (may ask for your sudo password)" \
+    "Containers that are running are interrupted briefly while the service restarts"
+  getent group docker > /dev/null 2>&1 || as_root groupadd docker || return 1
+  if have systemctl; then
+    as_root systemctl restart docker.socket 2> /dev/null || true
+    as_root systemctl restart docker || true
+  fi
+  local i
+  for ((i = 0; i < 10; i++)); do
+    [[ "$(stat -c %G "$DOCKER_SOCKET" 2> /dev/null || true)" == docker ]] && return 0
+    sleep 1
+  done
+  note "The restart did not change the socket's group; setting it directly (this lasts until Docker restarts)."
+  as_root chgrp docker "$DOCKER_SOCKET" || return 1
+  as_root chmod 660 "$DOCKER_SOCKET" || return 1
+  return 0
+}
+
+# Docker is running but refused this account: repair the socket's group if that is the cause, then apply the group.
+handle_docker_denied() {
+  fix_docker_socket_group || true
+  check_docker
+  if [[ $DOCKER_RUNNING -eq 0 && $DOCKER_DENIED -eq 1 ]]; then
+    reexec_with_docker_group || die_docker_permission
+  fi
 }
 
 ensure_docker_running() {
@@ -426,7 +515,11 @@ ensure_docker_running() {
     return 0
   fi
   if [[ $DOCKER_DENIED -eq 1 ]]; then
-    reexec_with_docker_group || die "Docker is running, but your account is not allowed to use it yet. Log out of Linux and back in (so the 'docker' group applies), then run this again."
+    handle_docker_denied
+    if [[ $DOCKER_RUNNING -eq 1 ]]; then
+      ok "Docker engine is running"
+      return 0
+    fi
   fi
   info "Starting the Docker service (it may ask for your sudo password)"
   if have systemctl; then
@@ -442,12 +535,20 @@ ensure_docker_running() {
   done
   check_docker
   if [[ $DOCKER_DENIED -eq 1 ]]; then
-    reexec_with_docker_group || die "Docker is running, but your account is not allowed to use it yet. Log out of Linux and back in, then run this again."
+    handle_docker_denied
+    if [[ $DOCKER_RUNNING -eq 1 ]]; then
+      ok "Docker engine is running"
+      return 0
+    fi
   fi
   die "Docker did not become ready. Try 'sudo systemctl status docker' to see why, then run this again."
 }
 
-compose() { docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
+compose() {
+  local files=(-f "$COMPOSE_FILE")
+  [[ -f $COMPAT_FLAG && -f $COMPAT_COMPOSE_FILE ]] && files+=(-f "$COMPAT_COMPOSE_FILE")
+  docker compose --env-file "$ENV_FILE" "${files[@]}" "$@"
+}
 
 # A secrets file copied from another computer will not match this computer's database.
 remove_stale_secrets() {
@@ -473,6 +574,39 @@ check_database() {
   ok "eleVADR MongoDB is running and healthy on localhost only."
 }
 
+# True when MongoDB's own log shows the container could not start its program ("exec ...: operation not permitted"),
+# which Docker's 'no-new-privileges' setting causes on some computers.
+mongodb_blocked_by_no_new_privileges() {
+  [[ -f $COMPAT_FLAG ]] && return 1
+  [[ -f $COMPAT_COMPOSE_FILE ]] || return 1
+  docker logs --tail 25 elevadr-mongodb 2>&1 | grep -qi "exec .*operation not permitted"
+}
+
+offer_mongodb_compat() {
+  confirm_step "Start MongoDB without Docker's 'no-new-privileges' setting" \
+    "MongoDB's container cannot start on this computer: Docker reports 'operation not permitted' when it runs the container's first program" \
+    "Start it again without that one hardening setting (MongoDB still listens on this computer only and still needs its password)" \
+    "The choice is remembered in .elevadr-no-new-privileges-off; delete that file to go back to the default"
+  : > "$COMPAT_FLAG"
+  note "MongoDB will start without 'no-new-privileges' on this computer."
+}
+
+CPUINFO_FILE="/proc/cpuinfo"
+
+# MongoDB 5 and later need a CPU with AVX. Virtual machines often hide it, and the container then restarts forever.
+cpu_has_avx() {
+  grep -qw avx "$CPUINFO_FILE" 2> /dev/null
+}
+
+# Shows what MongoDB itself reported, and the usual cause on a virtual machine.
+explain_mongodb_failure() {
+  printf '\n  What MongoDB reported (last lines of its log):\n'
+  docker logs --tail 25 elevadr-mongodb 2>&1 | sed 's/^/    /' || true
+  if [[ -r $CPUINFO_FILE ]] && ! cpu_has_avx; then
+    note "This computer's CPU does not report AVX, which MongoDB 8 needs. In a virtual machine, set the CPU type to 'host' (or turn on AVX / pass-through of host CPU features) in VirtualBox, VMware, Hyper-V or virt-manager, restart the VM, and run this again."
+  fi
+}
+
 setup_database() {
   have docker || die "Docker is not installed or is not on PATH."
   docker info > /dev/null 2>&1 || die "The Docker engine is not running."
@@ -480,7 +614,16 @@ setup_database() {
   info "Starting MongoDB Community Server..."
   if ! compose up -d --wait --wait-timeout 90; then
     compose ps || true
-    die "MongoDB did not become healthy."
+    if mongodb_blocked_by_no_new_privileges && offer_mongodb_compat; then
+      compose up -d --force-recreate --wait --wait-timeout 90 || {
+        compose ps || true
+        explain_mongodb_failure
+        die "MongoDB did not become healthy, even without the 'no-new-privileges' setting."
+      }
+    else
+      explain_mongodb_failure
+      die "MongoDB did not become healthy."
+    fi
   fi
   check_database
   info "Configuring the least-privilege application database user..."
@@ -505,17 +648,30 @@ cmd_check() {
   "$PY" -m backend.integration.deployment_preflight "$@"
 }
 
+CERTIFICATE_HELP="If the messages above mention a certificate (for example UnknownIssuer), your network probably re-signs secure traffic with its own certificate. Ask your IT team for it (a .crt file), then run: sudo cp <file>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates, and run this again."
+
+# Trust the computer's certificate store as well as the built-in lists, so a company network that re-signs secure
+# traffic works once its certificate is installed on the computer (the same store curl and Docker already use).
+use_system_certificates() {
+  export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-1}" UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}"
+  case " ${NODE_OPTIONS:-} " in
+    *" --use-system-ca "*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--use-system-ca" ;;
+  esac
+}
+
 cmd_first_run() {
   cd "$ROOT"
   require_python_env
   use_local_tools
   printf 'eleVADR first-run setup\n'
   "$PY" -m backend.integration.deployment_preflight || die "The deployment check failed. Read the FAIL lines above."
+  use_system_certificates
   step "[1/4] Installing platform Python dependencies"
   ensure_uv
-  "$UV_BIN" pip install --python "$PY" --require-hashes -r backend/requirements-platform.lock.txt
+  "$UV_BIN" pip install --python "$PY" --require-hashes -r backend/requirements-platform.lock.txt || die "Installing the Python packages failed. $CERTIFICATE_HELP"
   step "[2/4] Installing frontend dependencies from the lock file"
-  (cd frontend && npm ci)
+  (cd frontend && npm ci) || die "Installing the web interface packages failed. $CERTIFICATE_HELP"
   step "[3/4] Preparing local MongoDB"
   setup_database
   step "[4/4] Checking the administrator account"

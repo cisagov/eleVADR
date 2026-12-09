@@ -19,7 +19,7 @@ Install these once per workstation:
 | --- | --- | --- |
 | Git | Any recent version | Cloning the repository |
 | Python | 3.12 or newer, available as `python` | Backend, auth, and platform tooling |
-| Node.js | 22.22.3 or newer **within the Node 22 line** | Vite frontend. Node 23+ is rejected by the preflight check |
+| Node.js | 22.22.3 or newer **within the Node 22 line** | Vite frontend. Node 23+ is rejected by the preflight check. `elevadr.sh` and its Linux setup install a private Node 22 under `.tools/node` and leave a newer system Node alone |
 | npm | Bundled with Node.js | Locked frontend install (`npm ci`) |
 | Docker Desktop | Engine must be running | MongoDB, and Zeek when no native Zeek is found |
 

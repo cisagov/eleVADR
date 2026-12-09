@@ -199,8 +199,10 @@ check_components > /dev/null
 check "node 22.22.2 is too old" "${MISSING[*]}" "node"
 node() { echo "v24.1.0"; }
 run check_components
-check "node 24 stops with advice" "$RC" "1"
-contains "...which says what to do" "$OUT" "Node 22 line"
+check "node 24 does not stop the setup" "$RC" "0"
+contains "...it says the newer Node is left alone" "$OUT" "left as it is"
+check_components > /dev/null
+check "...and a private Node 22 is installed instead" "${MISSING[*]}" "node"
 unset -f node
 have() {
   case "$1" in
@@ -225,6 +227,168 @@ DOCKER_INFO_TEXT="Cannot connect to the Docker daemon"
 check_docker
 check "daemon not running is distinct from permission" "$DOCKER_DENIED$DOCKER_RUNNING" "00"
 DOCKER_INFO=ok
+
+echo "--- docker permission"
+GROUP_MEMBER=0
+in_docker_group() { [[ $GROUP_MEMBER -eq 1 ]]; }
+GETENT_RC=0
+getent() { return "$GETENT_RC"; }
+sg() { :; }
+have() { [[ $1 == sg ]] || command -v "$1" > /dev/null 2>&1; }
+as_root() { ev "root:$*"; }
+confirm_step() { ev "prompt:$1"; }
+exec() { ev "exec:$*"; }
+ev() { echo "$*" >> "$TMP/dockerperm.events"; }
+EUID_REAL=$EUID
+rm -f "$TMP/dockerperm.events"
+GROUP_MEMBER=0
+reexec_with_docker_group > /dev/null 2>&1
+check "not in the group: asks first" "$(sed -n 1p "$TMP/dockerperm.events" 2> /dev/null)" "prompt:Allow your account to use Docker"
+contains "...then adds the account" "$(sed -n 2p "$TMP/dockerperm.events" 2> /dev/null)" "root:usermod -aG docker"
+contains "...then continues under the group" "$(sed -n 3p "$TMP/dockerperm.events" 2> /dev/null)" "exec:sg docker"
+rm -f "$TMP/dockerperm.events"
+GROUP_MEMBER=1
+reexec_with_docker_group > /dev/null 2>&1
+check "already in the group: no prompt, no change" "$(grep -c -E 'prompt|root' "$TMP/dockerperm.events" || true)" "0"
+contains "...just continues under the group" "$(cat "$TMP/dockerperm.events")" "exec:sg docker"
+rm -f "$TMP/dockerperm.events"
+GROUP_MEMBER=0
+ELEVADR_IN_DOCKER_GROUP=1 reexec_with_docker_group > /dev/null 2>&1
+check "second attempt does not loop" "$([[ -e $TMP/dockerperm.events ]] && echo acted || echo stopped)" "stopped"
+rm -f "$TMP/dockerperm.events"
+GROUP_MEMBER=0
+GETENT_RC=2
+reexec_with_docker_group > /dev/null 2>&1
+check "group missing: creates it first" "$(sed -n 2p "$TMP/dockerperm.events" 2> /dev/null)" "root:groupadd docker"
+contains "...then adds the account" "$(sed -n 3p "$TMP/dockerperm.events" 2> /dev/null)" "usermod -aG docker"
+GETENT_RC=0
+rm -f "$TMP/dockerperm.events"
+ELEVADR_IN_DOCKER_GROUP=1 reexec_with_docker_group > /dev/null 2>&1
+contains "a failed retry says why" "$DOCKER_PERMISSION_WHY" "already retried"
+have() { [[ $1 != sg ]] && command -v "$1" > /dev/null 2>&1; }
+reexec_with_docker_group > /dev/null 2>&1
+contains "no sg says why" "$DOCKER_PERMISSION_WHY" "'sg' command"
+have() { [[ $1 == sg ]] || command -v "$1" > /dev/null 2>&1; }
+as_root() { return 1; }
+reexec_with_docker_group > /dev/null 2>&1
+contains "a failed usermod says why" "$DOCKER_PERMISSION_WHY" "failed"
+ORIGINAL_DIE="$(declare -f die)"
+die() { printf '%s\n' "$*"; return 1; }
+DOCKER_PERMISSION_WHY="the test reason"
+OUT="$(die_docker_permission)"
+contains "the stop message includes the reason" "$OUT" "(the test reason)"
+contains "...and what the system reports" "$OUT" "Docker socket"
+eval "$ORIGINAL_DIE"
+unset -f exec getent sg in_docker_group
+have() { command -v "$1" > /dev/null 2>&1; }
+
+echo "--- docker socket owned by the wrong group"
+DOCKER_SOCKET="$TMP/fake-docker.sock"
+python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$DOCKER_SOCKET"
+STAT_GROUP=root
+stat() { echo "$STAT_GROUP"; }
+sleep() { :; }
+GETENT_RC=0
+getent() { return "$GETENT_RC"; }
+have() { [[ $1 == systemctl ]] || command -v "$1" > /dev/null 2>&1; }
+confirm_step() { ev "prompt:$1"; }
+as_root() { ev "root:$*"; }
+ev() { echo "$*" >> "$TMP/socket.events"; }
+rm -f "$TMP/socket.events"
+fix_docker_socket_group > /dev/null 2>&1
+check "root-owned socket: asks first" "$(sed -n 1p "$TMP/socket.events")" "prompt:Fix who may use Docker"
+check "...restarts the socket then the service" "$(sed -n 2,3p "$TMP/socket.events" | tr '\n' '|')" "root:systemctl restart docker.socket|root:systemctl restart docker|"
+check "...and hands the socket over when the restart did not" "$(sed -n 4,5p "$TMP/socket.events" | tr '\n' '|')" "root:chgrp docker $DOCKER_SOCKET|root:chmod 660 $DOCKER_SOCKET|"
+rm -f "$TMP/socket.events"
+stat() {
+  if [[ -e $TMP/restarted ]]; then echo docker; else echo root; fi
+}
+as_root() { ev "root:$*"; [[ $* == "systemctl restart docker" ]] && touch "$TMP/restarted"; return 0; }
+fix_docker_socket_group > /dev/null 2>&1
+check "a restart that fixes it needs no chgrp" "$(grep -c chgrp "$TMP/socket.events" || true)" "0"
+rm -f "$TMP/socket.events" "$TMP/restarted"
+GETENT_RC=2
+stat() { echo root; }
+as_root() { ev "root:$*"; }
+fix_docker_socket_group > /dev/null 2>&1
+contains "a missing docker group is created first" "$(sed -n 2p "$TMP/socket.events")" "root:groupadd docker"
+GETENT_RC=0
+rm -f "$TMP/socket.events"
+STAT_GROUP=docker
+stat() { echo docker; }
+fix_docker_socket_group > /dev/null 2>&1
+check "socket already in the docker group: left alone" "$?" "1"
+check "...with no prompt and no change" "$([[ -e $TMP/socket.events ]] && echo acted || echo none)" "none"
+rm -f "$DOCKER_SOCKET"
+fix_docker_socket_group > /dev/null 2>&1
+check "no socket at all: not our problem" "$?" "1"
+unset -f stat sleep getent
+have() { command -v "$1" > /dev/null 2>&1; }
+
+echo "--- system certificates"
+unset UV_SYSTEM_CERTS UV_NATIVE_TLS NODE_OPTIONS
+use_system_certificates
+check "uv is told to use the system certificate store" "$UV_SYSTEM_CERTS$UV_NATIVE_TLS" "11"
+check "node is told to use it too" "$NODE_OPTIONS" "--use-system-ca"
+use_system_certificates
+check "calling it twice does not repeat the option" "$NODE_OPTIONS" "--use-system-ca"
+NODE_OPTIONS="--max-old-space-size=4096"
+use_system_certificates
+check "existing node options are kept" "$NODE_OPTIONS" "--max-old-space-size=4096 --use-system-ca"
+UV_SYSTEM_CERTS=0
+use_system_certificates
+check "a choice the user already made is respected" "$UV_SYSTEM_CERTS" "0"
+unset UV_SYSTEM_CERTS UV_NATIVE_TLS NODE_OPTIONS
+contains "the failure advice names the certificate fix" "$CERTIFICATE_HELP" "update-ca-certificates"
+
+echo "--- mongodb failure explanation"
+printf 'flags\t: fpu sse2 avx avx2\n' > "$TMP/cpu_avx"
+printf 'flags\t: fpu sse2 sse4_2\n' > "$TMP/cpu_noavx"
+CPUINFO_FILE="$TMP/cpu_avx"
+check "avx in the CPU flags is detected" "$(cpu_has_avx && echo yes || echo no)" "yes"
+CPUINFO_FILE="$TMP/cpu_noavx"
+check "a CPU without avx is detected" "$(cpu_has_avx && echo yes || echo no)" "no"
+docker() { [[ $1 == logs ]] && echo "mongod: Illegal instruction"; return 0; }
+OUT="$(explain_mongodb_failure 2>&1)"
+contains "the container's own log is shown" "$OUT" "Illegal instruction"
+contains "a missing avx is explained for virtual machines" "$OUT" "set the CPU type to 'host'"
+CPUINFO_FILE="$TMP/cpu_avx"
+OUT="$(explain_mongodb_failure 2>&1)"
+check "with avx there is no avx advice" "$(grep -c "AVX" <<< "$OUT" || true)" "0"
+CPUINFO_FILE="$TMP/missing"
+OUT="$(explain_mongodb_failure 2>&1)"
+check "an unreadable cpuinfo gives no guess" "$(grep -c "AVX" <<< "$OUT" || true)" "0"
+unset -f docker
+CPUINFO_FILE="/proc/cpuinfo"
+
+echo "--- mongodb start blocked by no-new-privileges"
+COMPAT_FLAG="$TMP/compat-flag"
+rm -f "$COMPAT_FLAG"
+LOG_TEXT="exec /usr/local/bin/docker-entrypoint: operation not permitted"
+docker() {
+  case "$1" in
+    logs) echo "$LOG_TEXT" ;;
+    compose) shift; echo "$*" ;;
+  esac
+}
+check "the 'operation not permitted' log is recognised" "$(mongodb_blocked_by_no_new_privileges && echo yes || echo no)" "yes"
+LOG_TEXT="mongod: some other problem"
+check "any other log is not" "$(mongodb_blocked_by_no_new_privileges && echo yes || echo no)" "no"
+LOG_TEXT="exec /usr/local/bin/docker-entrypoint: operation not permitted"
+ENV_FILE="$TMP/env"
+check "without the choice, compose uses the normal file only" "$(compose ps | grep -c compat || true)" "0"
+: > "$COMPAT_FLAG"
+contains "with the choice, compose adds the compatibility file" "$(compose ps)" "docker-compose.mongodb.compat.yml"
+check "once chosen, the same log is not offered again" "$(mongodb_blocked_by_no_new_privileges && echo yes || echo no)" "no"
+rm -f "$COMPAT_FLAG"
+CONFIRMED=""
+confirm_step() { CONFIRMED="$1"; }
+offer_mongodb_compat > /dev/null
+check "the offer asks first" "$CONFIRMED" "Start MongoDB without Docker's 'no-new-privileges' setting"
+check "...and remembers the choice" "$([[ -f $COMPAT_FLAG ]] && echo saved || echo missing)" "saved"
+rm -f "$COMPAT_FLAG"
+unset -f docker
+ENV_FILE="$TMP/unused"
 
 echo "--- stale secrets"
 ENV_FILE="$TMP/env"

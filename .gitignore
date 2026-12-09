@@ -223,3 +223,6 @@ storage/
 backups/
 *.evbackup
 elevadr-backup-*.zip
+
+# Local choice made by elevadr.sh (MongoDB without no-new-privileges)
+.elevadr-no-new-privileges-off
