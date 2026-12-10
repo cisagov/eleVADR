@@ -55,7 +55,7 @@ class PlcProgramLogicFirmwareUpdateModule(AnalysisModule):
         ),
         category="security_analysis",
         required_logs=(),
-        required_any_logs=("modbus", "s7comm", "enip", "dnp3"),
+        required_any_logs=("modbus", "s7comm", "enip", "cip", "dnp3"),
     )
 
     def analyze(self, context: AnalysisContext) -> ModuleResult:
@@ -65,6 +65,9 @@ class PlcProgramLogicFirmwareUpdateModule(AnalysisModule):
             ("modbus", context.modbus),
             ("s7comm", context.s7comm),
             ("enip", context.enip),
+            # cip.log (ICSNPP-ENIP) carries per-request CIP service detail; it is
+            # evaluated with the same EtherNet/IP rules and reported as "enip".
+            ("enip", _cip_requests(context.cip)),
             ("dnp3", context.dnp3),
         ):
             for row in rows:
@@ -80,7 +83,8 @@ class PlcProgramLogicFirmwareUpdateModule(AnalysisModule):
             module_id=self.metadata.id,
             findings=findings,
             metrics={
-                "protocol_events_evaluated": len(context.modbus) + len(context.s7comm) + len(context.enip) + len(context.dnp3),
+                "protocol_events_evaluated": len(context.modbus) + len(context.s7comm) + len(context.enip) + len(context.cip) + len(context.dnp3),
+                "cip_log_rows": len(context.cip),
                 "program_firmware_events": len(events),
                 "modbus_program_firmware_events": by_protocol["modbus"],
                 "s7comm_program_firmware_events": by_protocol["s7comm"],
@@ -92,7 +96,7 @@ class PlcProgramLogicFirmwareUpdateModule(AnalysisModule):
             evidence={
                 "inspected_logs": [name for name, rows in (
                     ("modbus", context.modbus), ("s7comm", context.s7comm),
-                    ("enip", context.enip), ("dnp3", context.dnp3),
+                    ("enip", context.enip), ("cip", context.cip), ("dnp3", context.dnp3),
                 ) if rows],
                 "policy_loaded": bool(policy),
                 "notes": [
@@ -100,6 +104,7 @@ class PlcProgramLogicFirmwareUpdateModule(AnalysisModule):
                     "S7 block download functions 0x1A-0x1C and upload functions 0x1D-0x1F are treated as program-transfer evidence.",
                     "Modbus FC90 is treated as a program/firmware-transfer indicator when exposed by the decoder or implementation.",
                     "DNP3 cold restart and file-operation functions are surfaced because they can accompany configuration or firmware workflows; a restart alone does not prove that firmware changed.",
+                    "CIP service detail comes from cip.log (ICSNPP-ENIP). enip.log alone carries session/registration metadata and usually lacks CIP service fields, so EtherNet/IP coverage is limited without cip.log.",
                     "CIP/EtherNet/IP firmware activity requires an explicit firmware/program/flash service name or a site-configured service code; TCP/44818 alone is insufficient.",
                     "Ordinary Modbus writes, generic CIP writes, and S7 Write Var operations remain the responsibility of the existing state-change modules unless program/firmware-specific evidence is present.",
                     "Evidence is capped at 10 representative events while full counts remain in finding metadata.",
@@ -107,6 +112,11 @@ class PlcProgramLogicFirmwareUpdateModule(AnalysisModule):
             },
             warnings=[],
         )
+
+
+def _cip_requests(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop cip.log rows that are explicitly responses (is_orig false)."""
+    return [row for row in rows if str(row.get("is_orig", "")).strip().lower() not in {"f", "false", "0"}]
 
 
 def _event(protocol: str, row: dict[str, Any], policy: dict[str, Any]) -> _Event | None:

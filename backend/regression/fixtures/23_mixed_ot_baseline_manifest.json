@@ -1,0 +1,26 @@
+{
+  "context": "01_mixed_ot_baseline_context.json",
+  "expected": {
+    "detectorModulesCompleted": 60,
+    "detectorModulesFailed": 0,
+    "findingCount": 4,
+    "modulesWithFindings": {
+      "control_system_enterprise_non_dmz": 2,
+      "deprecated_insecure_services_protocols": 1,
+      "ot_protocol_exposure": 1
+    },
+    "zeekLogTypes": [
+      "conn",
+      "dns",
+      "files",
+      "http",
+      "modbus",
+      "ntp",
+      "packet_filter"
+    ]
+  },
+  "id": "23_mixed_ot_baseline",
+  "name": "Mixed OT baseline replacement for frozen Dataset 01",
+  "pcap": "23_mixed_ot_baseline.pcap",
+  "provenance": "Expected values recorded from a real Zeek 9.0.0 run on the project owner's machine and reviewed by hand. The result matched the original Dataset 01 manifest finding-for-finding."
+}

@@ -596,7 +596,7 @@
 
 .context-profile-select-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 36px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
 }
@@ -604,6 +604,45 @@
 .context-profile-select-row select {
   width: 100%;
   min-height: 38px;
+}
+
+.context-profile-new {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #1261a0;
+  cursor: pointer;
+}
+
+.context-profile-new svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.context-profile-new:hover {
+  background: rgba(18, 97, 160, 0.1);
+}
+
+.context-profile-new:focus-visible {
+  outline: 3px solid rgba(18, 97, 160, 0.2);
+  outline-offset: 2px;
+}
+
+:root[data-theme="dark"] .context-profile-new {
+  color: #9fd0f5;
+}
+
+:root[data-theme="dark"] .context-profile-new:hover {
+  background: rgba(159, 208, 245, 0.12);
 }
 
 .context-profile-delete {
@@ -967,4 +1006,29 @@
 .analysis-ready-actions button {
   padding: 8px 14px;
   cursor: pointer;
+}
+
+.context-storage-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.context-storage-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+.context-storage-action {
+  padding: 3px 10px;
+  border: 1px solid #2d5b85;
+  border-radius: 6px;
+  background: #fff;
+  color: #2d5b85;
+  font-weight: 600;
+  cursor: pointer;
+}
+.context-storage-action:hover {
+  background: #eaf1f7;
 }

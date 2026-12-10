@@ -176,7 +176,8 @@
       "modbus",
       "dnp3",
       "s7comm",
-      "enip"
+      "enip",
+      "cip"
     ],
     "required_logs": []
   },
@@ -358,7 +359,7 @@
     "category": "security_analysis",
     "default_enabled": true,
     "id": "netbios_smbv1_exposure",
-    "name": "NetBIOS / SMBv1 Exposure",
+    "name": "NetBIOS Exposure",
     "required_any_logs": [],
     "required_logs": [
       "conn"
@@ -439,11 +440,11 @@
     "default_enabled": true,
     "id": "ot_management_certificate_risk",
     "name": "Certificate Long Validity / Self-Issued in OT Mgmt",
-    "required_any_logs": [
+    "required_any_logs": [],
+    "required_logs": [
       "ssl",
       "x509"
-    ],
-    "required_logs": []
+    ]
   },
   {
     "category": "security_analysis",
@@ -484,6 +485,7 @@
       "modbus",
       "s7comm",
       "enip",
+      "cip",
       "dnp3"
     ],
     "required_logs": []
@@ -668,11 +670,11 @@
     "default_enabled": true,
     "id": "tls_sni_certificate_reuse",
     "name": "TLS SNI Mismatch / Certificate Reuse Across Hosts",
-    "required_any_logs": [
+    "required_any_logs": [],
+    "required_logs": [
       "ssl",
       "x509"
-    ],
-    "required_logs": []
+    ]
   },
   {
     "category": "security_analysis",

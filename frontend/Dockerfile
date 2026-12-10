@@ -3,20 +3,15 @@ FROM docker.io/node:22.22-slim AS build
 
 WORKDIR /app
 
-# Enable Corepack and prepare PNPM
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable
-
 # Optional corporate CA: put corp-ca.crt in frontend/certs/ (see docker/README.md).
 COPY certs/ /tmp/certs/
-COPY package.json pnpm-lock.yaml* ./
+COPY package.json package-lock.json ./
 
 RUN if [ -f /tmp/certs/corp-ca.crt ]; then \
         export NODE_EXTRA_CA_CERTS=/tmp/certs/corp-ca.crt; \
-        pnpm config set cafile /tmp/certs/corp-ca.crt; \
+        npm config set cafile /tmp/certs/corp-ca.crt; \
     fi && \
-    pnpm install --frozen-lockfile
+    npm ci --no-audit --no-fund
 
 # Copy static assets and configurations
 COPY tsconfig.json vite.config.ts ./
@@ -30,7 +25,7 @@ COPY src/app ./src
 ENV VITE_DRILLDOWN_BASE_URL=same-origin
 
 # Build production distribution bundle
-RUN pnpm run build
+RUN npm run build
 
 # Production runtime stage
 FROM docker.io/nginxinc/nginx-unprivileged:alpine

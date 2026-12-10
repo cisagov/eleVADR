@@ -211,11 +211,23 @@ frontend/certs/*
 **/.pnpm-store
 .local_cache/
 
+# Generated reference PDFs are built in CI (see .github/workflows/reference-docs.yml)
+docs/reference_pdf/*.pdf
+
+# eleVADR Linux setup: tools installed into the project, and background-service pid files and logs
+.tools/
+.elevadr-run/
+
 # eleVADR local platform runtime secrets
 .elevadr-platform.env
 
 # eleVADR persisted user reports
 storage/
 
-# MongoDB dumps
+# eleVADR platform backups contain PCAPs, reports and password hashes
 backups/
+*.evbackup
+elevadr-backup-*.zip
+
+# Local choice made by elevadr.sh (MongoDB without no-new-privileges)
+.elevadr-no-new-privileges-off

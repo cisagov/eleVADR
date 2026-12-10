@@ -55,9 +55,9 @@ def test_dataset19_is_a_multi_hour_frozen_raw_pcap_with_full_registry_context() 
 
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert manifest["duration_seconds"] == 14400
-    assert set(manifest["required_finding_modules"]) == {
-        "ics_write_operations", "unexpected_dhcp_server", "rogue_dhcp_static_ot"
-    }
+    # rogue_dhcp_static_ot's unexpected-server finding is merged into unexpected_dhcp_server's finding.
+    assert set(manifest["required_finding_modules"]) == {"ics_write_operations", "unexpected_dhcp_server"}
+    assert manifest["required_merged_evidence"] == {"unexpected_dhcp_server": ["rogue_dhcp_static_ot"]}
 
 
 def test_dataset19_fixture_rebuild_is_byte_deterministic(tmp_path: Path) -> None:

@@ -101,6 +101,19 @@ def run(verbose: bool = True) -> list[str]:
         unexpected_dhcp,
     )
 
+    merged_expectations = manifest.get("required_merged_evidence", {})
+    for survivor, merged_modules in merged_expectations.items():
+        reported_by = {
+            str(item.get("module_id"))
+            for finding in _findings(results.get(survivor, {}))
+            for item in (finding.get("metadata") or {}).get("also_reported_by", [])
+        }
+        check(
+            f"{', '.join(merged_modules)} evidence is retained inside the merged {survivor} finding",
+            set(merged_modules) <= reported_by,
+            {"expected": merged_modules, "also_reported_by": sorted(reported_by)},
+        )
+
     if verbose:
         print("Finding counts by module:")
         for module_id in sorted(finding_modules):

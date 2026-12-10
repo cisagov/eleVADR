@@ -62,6 +62,10 @@ export interface ServicePanel {
 
 export interface DevicePanel {
   hosts: number;
+  /** Hosts that appear in this capture's connection records. */
+  observed_hosts?: number;
+  /** Hosts listed only because they are in the Detection Context asset list. */
+  inventory_only_hosts?: number;
   ot_hosts: number;
   it_hosts: number;
   edge_hosts: number;
@@ -84,12 +88,16 @@ export interface ServiceCountPanel {
   service_connections_count: {
     known_services: KnownService[];
     unknown_services: Record<string, number>;
+    /** Unnamed TCP ports that only received unanswered attempts (a scan, or a closed port); not counted as services. */
+    unanswered_probe_services?: Record<string, number>;
   };
 }
 
 export interface ConnectionSuccessSummary {
   successful_count: number;
   unsuccessful_count: number;
+  /** Unique host-pair/protocol connections across the whole capture (the list below may be limited). */
+  unique_connection_count?: number;
   by_state: Record<string, number>;
 }
 

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from elevadr_modules.models import AnalysisContext
+from elevadr_modules.zeek.rowstore import RowStore
 
 
 COMMON_FLOW_FIELDS = {
@@ -89,17 +91,23 @@ def load_zeek_directory(path: str | Path) -> AnalysisContext:
     if not root.exists():
         raise FileNotFoundError(root)
 
-    parsed: dict[str, list[dict[str, Any]]] = {}
+    parsed: dict[str, RowStore] = {}
     diagnostics: dict[str, dict[str, Any]] = {}
     for log_name in LOG_NAMES:
         log_path = _find_log(root, log_name)
         if not log_path:
-            parsed[log_name] = []
+            parsed[log_name] = RowStore()
             continue
+        store = RowStore()
+        diagnostic = _base_diagnostic(log_path)
         try:
-            rows, diagnostic = _parse_zeek_log_with_diagnostics(log_path, log_name)
+            # Rows go straight from the file into the store, so a large log never exists in memory as a whole.
+            for row in _iter_zeek_rows(log_path, log_name, diagnostic):
+                store.append(row)
+            diagnostic["rows"] = len(store)
         except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
-            rows = []
+            store.close()
+            store = RowStore()
             diagnostic = {
                 "path": str(log_path),
                 "format": _log_format(log_path),
@@ -109,7 +117,7 @@ def load_zeek_directory(path: str | Path) -> AnalysisContext:
                 "extra_value_rows": 0,
                 "parse_error": f"{type(exc).__name__}: {exc}",
             }
-        parsed[log_name] = rows
+        parsed[log_name] = store.seal()
         diagnostics[log_name] = diagnostic
 
     metadata = _load_metadata(root)
@@ -178,13 +186,20 @@ def parse_zeek_log(path: str | Path, log_name: str | None = None) -> list[dict[s
 def _parse_zeek_log_with_diagnostics(
     path: Path, log_name: str | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    if path.suffix == ".json" or path.name.endswith(".log.json"):
-        rows, diagnostic = _parse_json_lines(path)
-    else:
-        rows, diagnostic = _parse_ascii_log(path)
-    normalized = [_normalize_row(row, log_name or path.stem.split(".")[0]) for row in rows]
+    diagnostic = _base_diagnostic(path)
+    normalized = list(_iter_zeek_rows(path, log_name or path.stem.split(".")[0], diagnostic))
     diagnostic["rows"] = len(normalized)
     return normalized, diagnostic
+
+
+def _iter_zeek_rows(path: Path, log_name: str, diagnostic: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield normalized rows one at a time. ``diagnostic`` is filled in as the file is read."""
+    if path.suffix == ".json" or path.name.endswith(".log.json"):
+        rows = _iter_json_lines(path, diagnostic)
+    else:
+        rows = _iter_ascii_log(path, diagnostic)
+    for row in rows:
+        yield _normalize_row(row, log_name)
 
 
 def _find_log(root: Path, name: str) -> Path | None:
@@ -193,7 +208,9 @@ def _find_log(root: Path, name: str) -> Path | None:
         root / f"{name}.json",
         root / f"{name}.log.json",
     ]
-    return next((candidate for candidate in candidates if candidate.exists()), None)
+    # A symlink (for example planted by a compromised Zeek container in the shared output directory) would
+    # make the parser read an arbitrary host file into the report, so only regular files are accepted.
+    return next((candidate for candidate in candidates if candidate.is_file() and not candidate.is_symlink()), None)
 
 
 def _log_format(path: Path) -> str:
@@ -212,11 +229,10 @@ def _base_diagnostic(path: Path) -> dict[str, Any]:
     }
 
 
-def _parse_json_lines(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    diagnostic = _base_diagnostic(path)
+def _iter_json_lines(path: Path, diagnostic: dict[str, Any]) -> Iterator[dict[str, Any]]:
     malformed_lines: list[int] = []
     non_object_lines: list[int] = []
+    shared = _ValueCache()
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line_number, line in enumerate(handle, start=1):
             line = line.strip()
@@ -234,21 +250,19 @@ def _parse_json_lines(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]
                 if len(non_object_lines) < 10:
                     non_object_lines.append(line_number)
                 continue
-            rows.append(value)
+            yield {key: shared(item) for key, item in value.items()}
     if malformed_lines:
         diagnostic["malformed_json_lines"] = malformed_lines
     if non_object_lines:
         diagnostic["non_object_json_lines"] = non_object_lines
-    return rows, diagnostic
 
 
-def _parse_ascii_log(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _iter_ascii_log(path: Path, diagnostic: dict[str, Any]) -> Iterator[dict[str, Any]]:
     separator = "\t"
     fields: list[str] | None = None
     unset = "-"
     empty = "(empty)"
-    rows: list[dict[str, Any]] = []
-    diagnostic = _base_diagnostic(path)
+    shared = _ValueCache()
 
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line_number, raw in enumerate(handle, start=1):
@@ -284,9 +298,95 @@ def _parse_ascii_log(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 diagnostic["extra_value_rows"] += 1
             row = {}
             for key, value in zip(fields, values, strict=False):
-                row[key] = None if value == unset else "" if value == empty else _coerce(value)
-            rows.append(row)
-    return rows, diagnostic
+                row[key] = None if value == unset else "" if value == empty else shared(_coerce(value))
+            yield row
+
+
+# Fields that describe one side of a connection, as (originator, responder) pairs, under both the normalized
+# names and Zeek's own. Swapping a connection's direction swaps every pair.
+_DIRECTIONAL_FIELDS = (
+    ("source_ip", "destination_ip"),
+    ("source_port", "destination_port"),
+    ("source_bytes", "destination_bytes"),
+    ("source_packets", "destination_packets"),
+    ("id.orig_h", "id.resp_h"),
+    ("id.orig_p", "id.resp_p"),
+    ("orig_bytes", "resp_bytes"),
+    ("orig_pkts", "resp_pkts"),
+    ("orig_ip_bytes", "resp_ip_bytes"),
+    ("local_orig", "local_resp"),
+    ("orig_l2_addr", "resp_l2_addr"),
+)
+# Zeek history letters for a TCP handshake packet: S/s = SYN, H/h = SYN-ACK (upper case = originator).
+_HANDSHAKE_FLAGS = frozenset("SsHh")
+# Where the IANA dynamic (ephemeral) port range starts. Linux clients start lower (32768), but many real server ports
+# sit above that (EtherNet/IP 44818, BACnet 47808, PROFINET 34962-34964), so only this range is treated as "client
+# ports" on its own.
+EPHEMERAL_PORT_FLOOR = 49152
+# Ports whose owner is the server, used to decide direction when there is no handshake. Includes industrial protocols,
+# several of which are numerically in the ephemeral range.
+KNOWN_SERVER_PORTS = frozenset({
+    20, 21, 22, 23, 25, 53, 80, 110, 123, 135, 139, 143, 161, 389, 443, 445, 465, 514, 587, 636, 873, 993, 995,
+    1433, 1521, 1723, 2049, 3306, 3389, 5432, 5900, 8000, 8080, 8443,
+    102, 502, 789, 1089, 1090, 1091, 1217, 1911, 1962, 2404, 2455, 4000, 4840, 4843, 4911, 5094, 9600,
+    18245, 18246, 20000, 20547, 34962, 34963, 34964, 44818, 47808,
+})
+
+
+def _port_number(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _originator_is_server(source_port: int, destination_port: int) -> bool:
+    """True when the ports show that the recorded originator is really the server (so the record is backwards)."""
+    source_known = source_port in KNOWN_SERVER_PORTS
+    destination_known = destination_port in KNOWN_SERVER_PORTS
+    if source_known != destination_known:
+        # Exactly one side is a well-known server port: that side is the server. This also protects connections that
+        # are already right, such as a client to EtherNet/IP 44818, whose server port is numerically "ephemeral".
+        return source_known
+    if source_known:
+        return False  # both are service ports: nothing says which is which
+    return source_port < EPHEMERAL_PORT_FLOOR <= destination_port
+
+
+def _correct_midstream_direction(row: dict[str, Any]) -> dict[str, Any]:
+    """Turn around TCP connections that Zeek recorded backwards because the capture began mid-connection.
+
+    Zeek calls the sender of the first packet it sees the originator. With no handshake in the capture that is often
+    the server, so the server becomes the "originator" and the client's ephemeral port becomes the "destination
+    port". Every detector and count that treats the destination port as a service then reports one bogus service per
+    client port (a single PLC conversation produced about 2,500 of them, and a port scan from the PLC to its own client).
+
+    Turned around only with strong evidence: TCP, a history made only of letters with no handshake packet and no
+    flip already applied by Zeek ('^'), and ports that say which side is the server (see ``_originator_is_server``).
+    Marked with ``orientation_corrected`` so reports can say so.
+    """
+    if str(row.get("protocol") or row.get("proto") or "").lower() != "tcp":
+        return row
+    history = row.get("history")
+    if not isinstance(history, str) or not history.isalpha() or _HANDSHAKE_FLAGS & set(history):
+        return row
+    source_port, destination_port = _port_number(row.get("source_port")), _port_number(row.get("destination_port"))
+    if source_port is None or destination_port is None or not _originator_is_server(source_port, destination_port):
+        return row
+    missing = object()
+    original = dict(row)  # every swap reads from this untouched copy
+    for first, second in _DIRECTIONAL_FIELDS:
+        first_value, second_value = original.get(first, missing), original.get(second, missing)
+        if first_value is missing and second_value is missing:
+            continue
+        for key, value in ((first, second_value), (second, first_value)):
+            if value is missing:
+                row.pop(key, None)
+            else:
+                row[key] = value
+    row["history"] = history.swapcase()
+    row["orientation_corrected"] = True
+    return row
 
 
 def _normalize_row(row: dict[str, Any], log_name: str) -> dict[str, Any]:
@@ -297,7 +397,36 @@ def _normalize_row(row: dict[str, Any], log_name: str) -> dict[str, Any]:
     for source, destination in mapping.items():
         if source in row:
             normalized[destination] = row[source]
+    if log_name == "conn":
+        normalized = _correct_midstream_direction(normalized)
     return normalized
+
+
+class _ValueCache:
+    """Gives repeated short text values (addresses, service names, states) one shared object.
+
+    Most of a log is the same few hundred strings over and over; sharing them shrinks the rows in memory, and the
+    row store writes a shared value to disk once per chunk instead of once per row. Long and unique values (such as
+    connection ids) are passed through untouched.
+    """
+
+    MAX_LENGTH = 48
+    MAX_ENTRIES = 50_000
+
+    def __init__(self) -> None:
+        self._seen: dict[str, str] = {}
+
+    def __call__(self, value: Any) -> Any:
+        if type(value) is not str or len(value) > self.MAX_LENGTH:
+            return value
+        seen = self._seen
+        shared = seen.get(value)
+        if shared is not None:
+            return shared
+        if len(seen) >= self.MAX_ENTRIES:
+            seen.clear()
+        seen[value] = value
+        return value
 
 
 def _coerce(value: str) -> Any:

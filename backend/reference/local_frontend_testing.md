@@ -27,7 +27,7 @@ production-friendly path `/api/v1/detection-analysis`.
 
 ```powershell
 cd "C:\Users\BECKBR\OneDrive - Idaho National Laboratory\Desktop\eleVADR\frontend"
-pnpm.cmd start --host 127.0.0.1
+npm.cmd start --host 127.0.0.1
 ```
 
 No new frontend command is required.

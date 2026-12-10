@@ -1,6 +1,6 @@
 """Retained PCAP metadata, filesystem storage, quotas, and retention."""
 from __future__ import annotations
-import hashlib, os, re, tempfile, uuid
+import hashlib, os, re, shutil, tempfile, threading, uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,6 +14,11 @@ class StorageQuotaExceeded(RuntimeError):
 class MongoCaptureStore:
     def __init__(self, config: AuthConfig) -> None:
         self.config=config; self._client=None; self._captures=None
+        # One lock for everything that adds or removes retained files. It makes "check quota, write file,
+        # record it" and "find orphans, delete them" atomic with respect to each other inside this process,
+        # so a cleanup can never delete a file that is half-way through being saved, and two uploads cannot
+        # both pass the same quota check. (Reentrant: save_bytes also runs retention cleanup.)
+        self._mutation_lock=threading.RLock()
         default_root=Path(__file__).resolve().parents[2]/"storage"
         self.root=Path(os.environ.get("ELEVADR_STORAGE_ROOT", str(default_root))).resolve()
     def connect(self)->None:
@@ -24,7 +29,10 @@ class MongoCaptureStore:
         self._captures.create_index([("owner_id",ASCENDING),("created_at",DESCENDING)],name="captures_owner_created")
         self._captures.create_index([("owner_id",ASCENDING),("sha256",ASCENDING)],unique=True,name="captures_owner_sha_unique")
         self._captures.create_index([("last_used_at",ASCENDING)],name="captures_last_used")
-        self.root.mkdir(parents=True,exist_ok=True)
+        first=not self.root.exists(); self.root.mkdir(parents=True,exist_ok=True)
+        if first:
+            from backend.fs_permissions import restrict_to_owner
+            restrict_to_owner(self.root)
     def close(self)->None:
         if self._client is not None: self._client.close()
         self._client=None; self._captures=None
@@ -36,25 +44,39 @@ class MongoCaptureStore:
         if self._captures is None: raise RuntimeError("Capture store is not connected")
         return sum(int(row.get("size_bytes",0) or 0) for row in self._captures.find({"owner_id":owner_id}))
     def save_bytes(self, owner_id:str, username:str, filename:str, data:bytes)->dict[str,Any]:
+        digest=hashlib.sha256(data).hexdigest()
+        def write(handle:Any)->None: handle.write(data)
+        with self._mutation_lock:
+            return self._save_locked(owner_id, username, filename, digest, len(data), write)
+    def save_file(self, owner_id:str, username:str, filename:str, source:Path)->dict[str,Any]:
+        """Retain a capture that is already on disk without loading it into memory."""
+        digest=hashlib.sha256(); size=0
+        with source.open("rb") as h:
+            for chunk in iter(lambda:h.read(1024*1024),b""): digest.update(chunk); size+=len(chunk)
+        def write(handle:Any)->None:
+            with source.open("rb") as src: shutil.copyfileobj(src, handle, 1024*1024)
+        with self._mutation_lock:
+            return self._save_locked(owner_id, username, filename, digest.hexdigest(), size, write)
+    def _save_locked(self, owner_id:str, username:str, filename:str, digest:str, size:int, write:Any)->dict[str,Any]:
         if self._captures is None: raise RuntimeError("Capture store is not connected")
-        owner=self._safe(owner_id,"owner id"); digest=hashlib.sha256(data).hexdigest()
+        owner=self._safe(owner_id,"owner id")
         self.cleanup_expired(owner_id)
         existing=self._captures.find_one({"owner_id":owner_id,"sha256":digest})
         if existing:
             self._captures.update_one({"_id":existing["_id"]},{"$set":{"last_used_at":datetime.now(UTC)}})
             return self._public(self._captures.find_one({"_id":existing["_id"]}))
         limit=getattr(self.config,"pcap_storage_limit_bytes",0)
-        if limit > 0 and self._owner_bytes(owner_id) + len(data) > limit:
+        if limit > 0 and self._owner_bytes(owner_id) + size > limit:
             raise StorageQuotaExceeded("Retaining this PCAP would exceed the account storage limit")
         capture_id=uuid.uuid4().hex; suffix=".pcapng" if filename.lower().endswith(".pcapng") else ".pcap"
         directory=self.root/"users"/owner/"pcaps"; directory.mkdir(parents=True,exist_ok=True); path=directory/f"{capture_id}{suffix}"
         fd,tmp=tempfile.mkstemp(prefix=f".{capture_id}-",suffix=".tmp",dir=directory)
         try:
-            with os.fdopen(fd,"wb") as h: h.write(data); h.flush(); os.fsync(h.fileno())
+            with os.fdopen(fd,"wb") as h: write(h); h.flush(); os.fsync(h.fileno())
             os.replace(tmp,path)
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
-        now=datetime.now(UTC); doc={"capture_id":capture_id,"owner_id":owner_id,"owner_username":username,"filename":filename,"sha256":digest,"size_bytes":len(data),"capture_path":str(path.relative_to(self.root)),"created_at":now,"last_used_at":now}
+        now=datetime.now(UTC); doc={"capture_id":capture_id,"owner_id":owner_id,"owner_username":username,"filename":filename,"sha256":digest,"size_bytes":size,"capture_path":str(path.relative_to(self.root)),"created_at":now,"last_used_at":now}
         self._captures.insert_one(doc); return self._public(doc)
     def _public(self,doc:dict[str,Any]|None)->dict[str,Any]:
         if not doc: return {}
@@ -103,12 +125,13 @@ class MongoCaptureStore:
                 if p.is_file() and not p.name.startswith(".") and p.resolve() not in known: found.append(p.resolve())
         return found
     def remove_orphans(self)->dict[str,int]:
-        paths=self.find_orphans(); freed=0
-        for p in paths:
-            try: freed+=p.stat().st_size
-            except OSError: pass
-            p.unlink(missing_ok=True)
-        return {"orphanFiles":len(paths),"bytesFreed":freed}
+        with self._mutation_lock:
+            paths=self.find_orphans(); freed=0
+            for p in paths:
+                try: freed+=p.stat().st_size
+                except OSError: pass
+                p.unlink(missing_ok=True)
+            return {"orphanFiles":len(paths),"bytesFreed":freed}
     def usage_for_owner(self,owner_id:str)->dict[str,Any]:
         rows=list(self._captures.find({"owner_id":owner_id})) if self._captures is not None else []
         used=sum(int(r.get("size_bytes",0) or 0) for r in rows); limit=getattr(self.config,"pcap_storage_limit_bytes",0)

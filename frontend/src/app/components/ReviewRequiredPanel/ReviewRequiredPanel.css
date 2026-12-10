@@ -1,0 +1,46 @@
+/* Matches the .analysis-provenance bar above it: same box, muted label over bold value. */
+.review-required {
+  margin: 10px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle, rgba(120, 145, 162, 0.28));
+  border-radius: 8px;
+  background: var(--panel-subtle, rgba(18, 38, 52, 0.035));
+}
+.review-required-lead {
+  margin: 0 0 8px;
+  font-size: var(--text-xs, 0.82rem);
+}
+.review-required-cells {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.review-required-cells > div {
+  min-width: 0;
+}
+.review-required-cells span {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--text-2xs, 0.72rem);
+  color: var(--text-muted, #667784);
+}
+.review-required-cells strong {
+  display: block;
+  font-size: var(--text-xs, 0.82rem);
+  font-weight: 650;
+}
+@media (max-width: 900px) {
+  .review-required-cells {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.review-required-cells > div.review-required-limits {
+  grid-column: 1 / -1;
+}
+
+.review-required-hint {
+  display: block;
+  margin-top: 4px;
+  color: #5c6b7a;
+  font-size: 0.78rem;
+}

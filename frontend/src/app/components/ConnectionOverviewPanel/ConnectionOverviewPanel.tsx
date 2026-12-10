@@ -3,27 +3,16 @@ import Panel from "../Panel/Panel";
 import { ElevadrReport } from "../../types/Report";
 import { deriveFindings } from "../FindingsPanel/FindingsPanel";
 import "../ServicePanel/ServicePanel.css";
+import { uniqueConnectionCount } from "../../utils/reportCounts";
 
 const ConnectionOverviewPanel: React.FC<{ report: ElevadrReport }> = ({
   report,
 }) => {
-  const uniqueConnections = useMemo(() => {
-    const keys = new Set<string>();
-    report.modules.connection_success_panel.connections.forEach(
-      (connection) => {
-        const src = connection["src_endpoint.ip"];
-        const dst = connection["dst_endpoint.ip"];
-        if (!src || !dst) return;
-        const pair = [src, dst].sort().join("|");
-        const protocol =
-          connection["connection_info.protocol_name"] ||
-          connection["service.name"] ||
-          `port:${connection["dst_endpoint.port"] ?? "unknown"}`;
-        keys.add(`${pair}|${protocol}`);
-      },
-    );
-    return keys.size;
-  }, [report]);
+  // Capture-wide when the report carries it (the listed connections can be a limited sample).
+  const uniqueConnections = useMemo(
+    () => uniqueConnectionCount(report),
+    [report],
+  );
   const implicated = useMemo(() => {
     const keys = new Set<string>();
     deriveFindings(report).forEach((finding) => {

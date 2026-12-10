@@ -6,6 +6,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import most_specific_segment
 
 
 DEFAULT_LONG_VALIDITY_DAYS = 1095.0
@@ -30,8 +31,9 @@ class OtManagementCertificateRiskModule(AnalysisModule):
             "Identifies long-validity and self-issued TLS certificates presented by configured OT management endpoints."
         ),
         category="security_analysis",
-        required_logs=(),
-        required_any_logs=("ssl", "x509"),
+        # Certificate findings need a TLS session (ssl.log) joined to its certificate (x509.log).
+        required_logs=("ssl", "x509"),
+        required_any_logs=(),
         default_enabled=True,
     )
 
@@ -262,8 +264,7 @@ def _segment_for_ip(value: str, segments: list[_Segment]) -> _Segment | None:
         address = ipaddress.ip_address(value)
     except ValueError:
         return None
-    matches = [segment for segment in segments if address in segment.network]
-    return max(matches, key=lambda segment: segment.network.prefixlen) if matches else None
+    return most_specific_segment(segments, address)
 
 
 def _is_ot_role(role: str) -> bool:

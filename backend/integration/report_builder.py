@@ -9,12 +9,33 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import json
+import os
 from datetime import datetime, timezone
 from ipaddress import ip_address
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
 
+
+
+# A capture with hundreds of thousands of connections and tens of thousands of distinct hosts (a flood or a scan) used to
+# produce a report of 80 MB or more, which is sent to the browser in one piece and held in memory by both ends. The long
+# lists below are therefore limited, keeping the most relevant entries first. Every total, count and detector result is
+# still computed over the whole capture. A value of 0 removes a limit.
+DEFAULT_MAX_CONNECTIONS = 20_000
+DEFAULT_MAX_DEVICES = 5_000
+DEFAULT_MAX_PATHS = 2_000
+DEFAULT_MAX_FINDINGS_MB = 8
+_SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4}
+
+
+def _limit(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        value = default
+    return max(value, 0)
 
 
 def _stable_json_value(value: Any) -> Any:
@@ -58,6 +79,52 @@ def _stable_module_results(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, 
         stable.append(row)
     return sorted(stable, key=lambda row: (_text(row.get("module_id")), _stable_json_key(row)))
 
+def _limit_findings(module_results: list[dict[str, Any]], budget_mb: int) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
+    """Keep the findings within a size budget, most severe first and spread across modules.
+
+    Every finding is carried twice in the report (flattened and inside each module result), and a flood can make each
+    module emit thousands, which makes the report too large for a browser to load. Under the budget nothing changes.
+    Over it, findings are kept in severity order (round-robin across modules within a severity) until the budget is
+    used; a module that lost findings records ``findings_total``, and the limit is recorded for the report to state.
+    """
+    count = sum(len(r["findings"]) for r in module_results if isinstance(r.get("findings"), list))
+    if not budget_mb or count < 500:
+        return module_results, None
+    budget = budget_mb * 1_000_000
+    sized: list[tuple[int, int, int, int, int]] = []
+    total_bytes = 0
+    for m_index, row in enumerate(module_results):
+        findings = row.get("findings")
+        if not isinstance(findings, list):
+            continue
+        for position, item in enumerate(findings):
+            size = len(json.dumps(item, separators=(",", ":"), default=str))
+            total_bytes += size
+            rank = _SEVERITY_RANK.get(_text(item.get("severity") if isinstance(item, Mapping) else "").lower(), 4)
+            sized.append((rank, position, m_index, position, size))
+    if total_bytes <= budget:
+        return module_results, None
+    keep: set[tuple[int, int]] = set()
+    used = 0
+    for _, _, m_index, position, size in sorted(sized):
+        if used + size > budget:
+            break
+        used += size
+        keep.add((m_index, position))
+    limited: list[dict[str, Any]] = []
+    for m_index, row in enumerate(module_results):
+        findings = row.get("findings")
+        if not isinstance(findings, list):
+            limited.append(row)
+            continue
+        new_row = dict(row)
+        new_row["findings"] = [item for position, item in enumerate(findings) if (m_index, position) in keep]
+        if len(new_row["findings"]) < len(findings):
+            new_row["findings_total"] = len(findings)
+        limited.append(new_row)
+    return limited, {"total": count, "listed": len(keep)}
+
+
 def _text(value: Any, default: str = "") -> str:
     return str(value) if value not in (None, "") else default
 
@@ -82,6 +149,27 @@ def _public(ip: str) -> bool:
         return not (obj.is_private or obj.is_loopback or obj.is_link_local or obj.is_multicast)
     except ValueError:
         return False
+
+
+# Detectors whose logic needs real time: rate or burst windows, baselines that end after some seconds, polling
+# intervals, silence thresholds. On a capture where every packet has the same timestamp their findings cannot be
+# trusted, so they are marked. Detectors that only compare identities or content are not listed.
+TIME_DEPENDENT_MODULES = frozenset({
+    "arp_ip_mac_identity_change", "arp_l2_reconnaissance", "bacnet_discovery_anomalies", "beaconing_c2_communication",
+    "brute_force_authentication", "controller_communication_jitter", "deprecated_vpn_protocol", "dns_source_drift",
+    "encrypted_session_fingerprint_change", "engineering_workstation_control_burst", "enip_cip_write_session_abuses",
+    "excessive_broadcast_multicast_ot", "high_fan_in_out", "icmp_data_channel", "ics_protocol_error_spike",
+    "llmnr_nbtns_mdns_poisoning_signals", "new_ot_conversation_pair", "new_service_emergence_ot", "ntp_source_drift",
+    "ot_asset_gone_silent", "ot_protocol_role_reversal", "plc_rtu_peer_change", "polling_cadence_disruption",
+    "port_host_scanning", "remote_access_session_anomaly", "rogue_dhcp_static_ot", "service_disappearance_replacement",
+    "tcp_reset_abort_surge",
+})
+
+# Services Zeek could not name are reported as "<proto>/<port>" (or "unknown"). They are counted and listed
+# separately from named services, so the two groups never overlap.
+UNNAMED_SERVICE_PREFIXES = ("tcp/", "udp/", "unknown")
+# A TCP attempt in one of these Zeek states was never answered: a probe, not a service.
+UNANSWERED_TCP_STATES = frozenset({"S0", "REJ", "RSTOS0", "SH"})
 
 
 def _service_name(row: Mapping[str, Any]) -> str:
@@ -157,6 +245,37 @@ def _device(ip: str, asset: Mapping[str, Any] | None, incoming: Iterable[str], o
     }
 
 
+def _pending_order(item: tuple[tuple[int, int], tuple[Any, ...], dict[str, Any]]) -> tuple[Any, ...]:
+    """Order for choosing which connections to list: the relevance rank, then the time order."""
+    return (item[0], item[1])
+
+
+def _most_relevant_connections(
+    rows: list[dict[str, Any]], finding_devices: set[str], ot_services: set[str], cap: int
+) -> list[dict[str, Any]]:
+    """Keep ``cap`` connections: those involving a host named in a finding or an OT/ICS service first, then the busiest.
+    The kept rows stay in their original (time) order."""
+
+    def rank(index: int) -> tuple[int, int, int]:
+        row = rows[index]
+        relevant = (
+            row["src_endpoint.ip"] in finding_devices
+            or row["dst_endpoint.ip"] in finding_devices
+            or _text(row.get("service.name")).lower() in ot_services
+        )
+        volume = (row.get("orig_bytes") or 0) + (row.get("resp_bytes") or 0)
+        return (0 if relevant else 1, -volume, index)
+
+    keep = sorted(sorted(range(len(rows)), key=rank)[:cap])
+    return [rows[index] for index in keep]
+
+
+def _busiest(rows: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """Keep the ``cap`` paths with the most connections, in their original order."""
+    keep = sorted(sorted(range(len(rows)), key=lambda index: (-int(rows[index].get("count") or 0), index))[:cap])
+    return [rows[index] for index in keep]
+
+
 def build_elevadr_report(
     *,
     source_filename: str,
@@ -168,64 +287,16 @@ def build_elevadr_report(
     zeek_runtime: str | None = None,
     detector_modules_requested: int | None = None,
 ) -> dict[str, Any]:
-    connections = sorted(list(getattr(context, "connections", []) or []), key=_connection_sort_key)
+    # The connections are read in a single pass and never copied or sorted as a whole, so a capture with millions of
+    # connections costs memory only for the totals and for the (limited) list that goes into the report.
+    connections = getattr(context, "connections", None)
+    if connections is None:
+        connections = []
     module_results = _stable_module_results(module_results)
+    module_results, findings_limit = _limit_findings(module_results, _limit("ELEVADR_REPORT_MAX_FINDINGS_MB", DEFAULT_MAX_FINDINGS_MB))
     module_errors = sorted((dict(row) for row in (module_errors or [])), key=lambda row: (_text(row.get("moduleId")), _text(row.get("code")), _text(row.get("message")), _stable_json_key(row)))
     asset_by_ip = _asset_index(profile)
     segment_roles = _segment_role_index(profile)
-
-    service_counts: Counter[tuple[str, int]] = Counter()
-    state_counts: Counter[str] = Counter()
-    host_incoming: defaultdict[str, list[str]] = defaultdict(list)
-    host_outgoing: defaultdict[str, list[str]] = defaultdict(list)
-    hosts: set[str] = set(asset_by_ip)
-    report_connections: list[dict[str, Any]] = []
-    outbound_counts: Counter[tuple[str, str, int, str]] = Counter()
-    cross_counts: Counter[tuple[str, str, int, str]] = Counter()
-
-    for row in connections:
-        src = _text(row.get("source_ip"))
-        dst = _text(row.get("destination_ip"))
-        sport = _int(row.get("source_port")) or None
-        dport = _int(row.get("destination_port")) or None
-        service = _service_name(row)
-        proto = _text(row.get("protocol")) or None
-        state = _text(row.get("zeek_state")) or None
-        if src:
-            hosts.add(src)
-            host_outgoing[src].append(service)
-        if dst:
-            hosts.add(dst)
-            host_incoming[dst].append(service)
-        if dport:
-            service_counts[(service, dport)] += 1
-        if state:
-            state_counts[state] += 1
-        success = state in {"SF", "S1", "S2", "S3", "OTH"}
-        report_connections.append({
-            "src_endpoint.ip": src or None,
-            "src_endpoint.port": sport,
-            "dst_endpoint.ip": dst or None,
-            "dst_endpoint.port": dport,
-            "service.name": service,
-            "connection_info.protocol_name": proto,
-            "connection_info.direction_name": "outbound" if src and dst and not _public(src) and _public(dst) else None,
-            "duration": _float(row.get("duration")),
-            "orig_bytes": _int(row.get("source_bytes")) if row.get("source_bytes") is not None else None,
-            "resp_bytes": _int(row.get("destination_bytes")) if row.get("destination_bytes") is not None else None,
-            "state": state,
-            "history": row.get("history"),
-            "success": success,
-        })
-        if src and dst and not _public(src) and _public(dst):
-            outbound_counts[(src, dst, dport or 0, service)] += 1
-        src_asset = asset_by_ip.get(src)
-        dst_asset = asset_by_ip.get(dst)
-        if src and dst and (_is_ot_asset(src_asset, segment_roles) or _is_ot_asset(dst_asset, segment_roles)):
-            src_seg = _text((src_asset or {}).get("segment"))
-            dst_seg = _text((dst_asset or {}).get("segment"))
-            if src_seg and dst_seg and src_seg != dst_seg:
-                cross_counts[(src, dst, dport or 0, service)] += 1
 
     module_findings: list[dict[str, Any]] = []
     risk_services: defaultdict[str, set[str]] = defaultdict(set)
@@ -247,26 +318,150 @@ def build_elevadr_report(
                     if service:
                         risk_services[severity].add(str(service))
 
-    known_services = [
-        {"name": name, "port": port, "count": count}
-        for (name, port), count in sorted(service_counts.items(), key=lambda item: (-item[1], item[0][0]))
-    ]
+    limits: dict[str, dict[str, int]] = {}  # lists that were limited, reported in the provenance
+    if findings_limit:
+        limits["findings"] = findings_limit
+    finding_devices = {str(device) for finding in module_findings for device in (finding.get("devices") or []) if device}
     risky_service_names = {service for values in risk_services.values() for service in values}
     ot_service_names = {"modbus", "dnp3", "s7comm", "enip", "bacnet", "mms", "iec61850"}
-    observed_service_names = {name for name, _port in service_counts}
+
+    service_counts: Counter[tuple[str, int]] = Counter()
+    answered_services: set[str] = set()
+    state_counts: Counter[str] = Counter()
+    host_incoming: defaultdict[str, set[str]] = defaultdict(set)
+    host_outgoing: defaultdict[str, set[str]] = defaultdict(set)
+    host_traffic: Counter[str] = Counter()
+    hosts: set[str] = set(asset_by_ip)
+    total_connections = 0
+    successful = 0
+    unique_connection_keys: set[tuple[str, str]] = set()
+    timing_count = 0
+    timing_min = timing_max = 0.0
+    corrected_connections = 0
+    connection_cap = _limit("ELEVADR_REPORT_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)
+    pending: list[tuple[tuple[int, int], tuple[Any, ...], dict[str, Any]]] = []  # (rank, time-order key, row)
+    worst_kept: tuple[int, int] | None = None
+    outbound_counts: Counter[tuple[str, str, int, str]] = Counter()
+    cross_counts: Counter[tuple[str, str, int, str]] = Counter()
+
+    for row in connections:
+        src = _text(row.get("source_ip"))
+        dst = _text(row.get("destination_ip"))
+        sport = _int(row.get("source_port")) or None
+        dport = _int(row.get("destination_port")) or None
+        service = _service_name(row)
+        proto = _text(row.get("protocol")) or None
+        state = _text(row.get("zeek_state")) or None
+        if src:
+            hosts.add(src)
+            host_outgoing[src].add(service)
+            host_traffic[src] += 1
+        if dst:
+            hosts.add(dst)
+            host_incoming[dst].add(service)
+            host_traffic[dst] += 1
+        if dport:
+            service_counts[(service, dport)] += 1
+            if not (proto == "tcp" and state in UNANSWERED_TCP_STATES):
+                answered_services.add(service)
+        if state:
+            state_counts[state] += 1
+        success = state in {"SF", "S1", "S2", "S3", "OTH"}
+        entry = {
+            "src_endpoint.ip": src or None,
+            "src_endpoint.port": sport,
+            "dst_endpoint.ip": dst or None,
+            "dst_endpoint.port": dport,
+            "service.name": service,
+            "connection_info.protocol_name": proto,
+            "connection_info.direction_name": "outbound" if src and dst and not _public(src) and _public(dst) else None,
+            "duration": _float(row.get("duration")),
+            "orig_bytes": _int(row.get("source_bytes")) if row.get("source_bytes") is not None else None,
+            "resp_bytes": _int(row.get("destination_bytes")) if row.get("destination_bytes") is not None else None,
+            "state": state,
+            "history": row.get("history"),
+            "success": success,
+        }
+        total_connections += 1
+        successful += 1 if success else 0
+        if src and dst:
+            unique_connection_keys.add((
+                "|".join(sorted((src, dst))),
+                entry["connection_info.protocol_name"]
+                or entry["service.name"]
+                or f"port:{entry['dst_endpoint.port'] if entry['dst_endpoint.port'] is not None else 'unknown'}",
+            ))
+        stamp = _float(row.get("timestamp"))
+        if stamp is not None:
+            timing_min = stamp if timing_count == 0 else min(timing_min, stamp)
+            timing_max = stamp if timing_count == 0 else max(timing_max, stamp)
+            timing_count += 1
+        if row.get("orientation_corrected"):
+            corrected_connections += 1
+        # Keep the rows that will be listed: those involving a host named in a finding or an OT/ICS service first,
+        # then the busiest. Only about twice the limit is held at any moment.
+        relevant = src in finding_devices or dst in finding_devices or service.lower() in ot_service_names
+        rank = (0 if relevant else 1, -((entry["orig_bytes"] or 0) + (entry["resp_bytes"] or 0)))
+        if not (connection_cap and worst_kept is not None and rank > worst_kept):
+            pending.append((rank, _connection_sort_key(row), entry))
+            if connection_cap and len(pending) >= 2 * connection_cap:
+                pending.sort(key=_pending_order)
+                del pending[connection_cap:]
+                worst_kept = pending[-1][0]
+        if src and dst and not _public(src) and _public(dst):
+            outbound_counts[(src, dst, dport or 0, service)] += 1
+        src_asset = asset_by_ip.get(src)
+        dst_asset = asset_by_ip.get(dst)
+        if src and dst and (_is_ot_asset(src_asset, segment_roles) or _is_ot_asset(dst_asset, segment_roles)):
+            src_seg = _text((src_asset or {}).get("segment"))
+            dst_seg = _text((dst_asset or {}).get("segment"))
+            if src_seg and dst_seg and src_seg != dst_seg:
+                cross_counts[(src, dst, dport or 0, service)] += 1
+
+    all_service_names = {name for name, _port in service_counts}
+    # Unnamed TCP ports that only ever received unanswered attempts (a port scan, or traffic to a closed port) are
+    # listed apart from the services: nothing answered there, so counting each port as a service buries the real ones.
+    probed_service_names = {name for name in all_service_names if name.startswith("tcp/") and name not in answered_services}
+    observed_service_names = all_service_names - probed_service_names
+    unnamed_service_names = {name for name in observed_service_names if name.startswith(UNNAMED_SERVICE_PREFIXES)}
+    named_service_names = observed_service_names - unnamed_service_names
+    known_services: list[dict[str, Any]] = []
+    unknown_services: dict[str, int] = {}
+    unanswered_probe_services: dict[str, int] = {}
+    for (name, port), count in sorted(service_counts.items(), key=lambda item: (-item[1], item[0][0])):
+        if name in probed_service_names:
+            unanswered_probe_services[name] = unanswered_probe_services.get(name, 0) + count
+        elif name in unnamed_service_names:
+            unknown_services[name] = unknown_services.get(name, 0) + count
+        else:
+            known_services.append({"name": name, "port": port, "count": count})
 
     ot_devices: list[dict[str, Any]] = []
     it_devices: list[dict[str, Any]] = []
     edge_devices: list[dict[str, Any]] = []
-    for ip in sorted(hosts):
-        asset = asset_by_ip.get(ip)
-        device = _device(ip, asset, host_incoming[ip], host_outgoing[ip], segment_roles)
-        if device["is_edge"]:
-            edge_devices.append(device)
-        elif device["is_ot"]:
-            ot_devices.append(device)
-        else:
-            it_devices.append(device)
+    host_class = {ip: ("edge" if _public(ip) else "ot" if _is_ot_asset(asset_by_ip.get(ip), segment_roles) else "it") for ip in hosts}
+    class_totals = Counter(host_class.values())
+    # Hosts in the Detection Context asset list are listed even with no traffic; say how many were actually seen.
+    observed_hosts = {ip for ip in hosts if host_incoming.get(ip) or host_outgoing.get(ip)}
+    listed_hosts = sorted(hosts)
+    max_devices = _limit("ELEVADR_REPORT_MAX_DEVICES", DEFAULT_MAX_DEVICES)
+    if max_devices and len(listed_hosts) > max_devices:
+        listed_hosts = sorted(
+            sorted(
+                hosts,
+                key=lambda ip: (
+                    0 if ip in finding_devices else 1,
+                    0 if host_class[ip] == "ot" else 1,
+                    0 if ip in asset_by_ip else 1,
+                    -host_traffic[ip],
+                    ip,
+                ),
+            )[:max_devices]
+        )
+        limits["devices"] = {"total": len(hosts), "listed": len(listed_hosts)}
+    for ip in listed_hosts:
+        device = _device(ip, asset_by_ip.get(ip), host_incoming[ip], host_outgoing[ip], segment_roles)
+        {"edge": edge_devices, "ot": ot_devices, "it": it_devices}[host_class[ip]].append(device)
 
     cross_lines = [
         {"src_endpoint.ip": src, "dst_endpoint.ip": dst, "dst_endpoint.port": port, "service.name": service, "count": count}
@@ -276,43 +471,70 @@ def build_elevadr_report(
         {"src_endpoint.ip": src, "dst_endpoint.ip": dst, "dst_endpoint.port": port, "service.name": service, "count": count}
         for (src, dst, port, service), count in sorted(outbound_counts.items())
     ]
+    total_cross_paths, total_outbound_paths = len(cross_lines), len(suspicious)
+    max_paths = _limit("ELEVADR_REPORT_MAX_PATHS", DEFAULT_MAX_PATHS)
+    if max_paths and total_cross_paths > max_paths:
+        cross_lines = _busiest(cross_lines, max_paths)
+        limits["cross_segment_paths"] = {"total": total_cross_paths, "listed": len(cross_lines)}
+    if max_paths and total_outbound_paths > max_paths:
+        suspicious = _busiest(suspicious, max_paths)
+        limits["outbound_paths"] = {"total": total_outbound_paths, "listed": len(suspicious)}
 
-    successful = sum(1 for row in report_connections if row["success"])
-    unsuccessful = len(report_connections) - successful
+    unsuccessful = total_connections - successful
+    # Counted over every connection, before the list below is limited, so it is a capture-wide total.
+    # A connection here is one unique host pair and protocol (the same key the web interface uses).
+    pending.sort(key=_pending_order)
+    if connection_cap and total_connections > connection_cap:
+        del pending[connection_cap:]
+        limits["connections"] = {"total": total_connections, "listed": len(pending)}
+    report_connections = [entry for _rank, _key, entry in sorted(pending, key=lambda item: item[1])]
+    pending = []
     report_id = f"elevadr-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
 
-    return {
+    report = {
         "report_version": "2.0.0",
         "report_id": report_id,
         "executive_summary": {
             "analysis_summary": f"Analyzed {source_filename} with {len(module_results)} detector modules and produced {len(module_findings)} detector finding(s).",
-            "device_summary": f"Observed {len(hosts)} host(s), including {len(ot_devices)} OT-classified host(s).",
-            "service_summary": f"Observed {len(observed_service_names)} distinct service name(s) across {len(connections)} connection record(s).",
+            "device_summary": f"Observed {len(hosts)} host(s), including {class_totals['ot']} OT-classified host(s).",
+            "service_summary": f"Observed {len(observed_service_names)} distinct service name(s) across {total_connections} connection record(s)."
+            + (f" A further {len(probed_service_names)} TCP port(s) only received unanswered attempts." if probed_service_names else ""),
         },
         "modules": {
             "service_panel": {
-                "num_known_services": len(observed_service_names),
+                "num_known_services": len(named_service_names),
                 "num_ot_services": len(observed_service_names & ot_service_names),
                 "num_risky_services": len(risky_service_names),
-                "num_unknown_services": sum(1 for name in observed_service_names if name.startswith(("tcp/", "udp/", "unknown"))),
+                "num_unknown_services": len(unnamed_service_names),
             },
             "device_panel": {
                 "hosts": len(hosts),
-                "ot_hosts": len(ot_devices),
-                "it_hosts": len(it_devices),
-                "edge_hosts": len(edge_devices),
-                "ot_cross_segment": len(cross_lines),
+                "observed_hosts": len(observed_hosts),
+                "inventory_only_hosts": len(hosts) - len(observed_hosts),
+                "ot_hosts": class_totals["ot"],
+                "it_hosts": class_totals["it"],
+                "edge_hosts": class_totals["edge"],
+                "ot_cross_segment": total_cross_paths,
             },
             "service_risk_breakdown_panel": {
                 "risk_category_counts": {key: len(risk_services[key]) for key in sorted(risk_services)},
                 "risk_category_services": {key: sorted(risk_services[key]) for key in sorted(risk_services)},
             },
             "service_count_panel": {
-                "service_count": sum(service_counts.values()),
-                "service_connections_count": {"known_services": known_services, "unknown_services": {}},
+                "service_count": len(observed_service_names),
+                "service_connections_count": {
+                    "known_services": known_services,
+                    "unknown_services": unknown_services,
+                    **({"unanswered_probe_services": unanswered_probe_services} if unanswered_probe_services else {}),
+                },
             },
             "connection_success_panel": {
-                "summary": {"successful_count": successful, "unsuccessful_count": unsuccessful, "by_state": {key: state_counts[key] for key in sorted(state_counts)}},
+                "summary": {
+                    "successful_count": successful,
+                    "unsuccessful_count": unsuccessful,
+                    "unique_connection_count": len(unique_connection_keys),
+                    "by_state": {key: state_counts[key] for key in sorted(state_counts)},
+                },
                 "connections": report_connections,
             },
             "suspicious_outbound_connections_panel": suspicious,
@@ -356,3 +578,17 @@ def build_elevadr_report(
             "detection_context_snapshot": _stable_json_value(profile),
         },
     }
+    if limits:
+        # Say plainly that some lists are partial; totals, counts and detector results cover the whole capture.
+        report["arch_insights"]["analysis_provenance"]["report_limits"] = limits
+    # Stripped or anonymized captures can give every packet the same timestamp. Durations, rates and "within N
+    # seconds" findings are then meaningless, so say so rather than let them read as real timing.
+    if timing_count >= 10 and timing_max == timing_min:
+        report["arch_insights"]["analysis_provenance"]["capture_has_no_timing"] = True
+        for finding in module_findings:
+            if finding.get("module_id") in TIME_DEPENDENT_MODULES:
+                finding["timing_unreliable"] = True
+    # Connections the capture picked up mid-stream were recorded backwards by Zeek and turned around by the parser.
+    if corrected_connections:
+        report["arch_insights"]["analysis_provenance"]["orientation_corrected_connections"] = corrected_connections
+    return report

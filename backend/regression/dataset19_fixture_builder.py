@@ -200,7 +200,10 @@ def build_manifest(path: Path = MANIFEST) -> Path:
             {"id": "unexpected_dhcp_server", "timestamp": 13200, "expected_modules": ["unexpected_dhcp_server", "rogue_dhcp_static_ot"]},
         ],
         "allowed_finding_modules": ["ics_write_operations", "unexpected_dhcp_server", "rogue_dhcp_static_ot"],
-        "required_finding_modules": ["ics_write_operations", "unexpected_dhcp_server", "rogue_dhcp_static_ot"],
+        # rogue_dhcp_static_ot's "unexpected server" finding is merged into unexpected_dhcp_server's finding by
+        # backend.integration.finding_correlation, so it no longer appears as a separate finding module here.
+        "required_finding_modules": ["ics_write_operations", "unexpected_dhcp_server"],
+        "required_merged_evidence": {"unexpected_dhcp_server": ["rogue_dhcp_static_ot"]},
         "normal_behaviors": [
             "60-second Modbus polling", "internal DNS", "internal NTP", "approved multicast telemetry",
             "DHCP lease renewal", "scheduled RDP maintenance", "authorized maintenance write", "routine ARP refresh",

@@ -15,10 +15,17 @@ from pathlib import Path
 from .local_runtime import ENV_PATH, load_env
 
 
+# The MongoDB root account is only for container setup and creating the application
+# user; the backend process must never receive it.
+NOT_EXPORTED = frozenset({"ELEVADR_MONGO_ROOT_USERNAME", "ELEVADR_MONGO_ROOT_PASSWORD"})
+
+
 def apply_platform_env(path: Path = ENV_PATH, *, override: bool = True) -> bool:
     if not path.is_file():
         return False
     for key, value in load_env(path).items():
+        if key in NOT_EXPORTED:
+            continue
         if override or key not in os.environ:
             os.environ[key] = value
     return True

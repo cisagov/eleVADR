@@ -69,7 +69,9 @@ const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
 
         {findings.length === 0 ? (
           <div className="executive-summary-empty">
-            No High or Critical findings were reported.
+            No High or Critical findings were reported. This is not an
+            all-clear: review the observed protocols and the rest of the report
+            against what you expect on your network.
           </div>
         ) : (
           <div className="priority-findings-list">

@@ -8,6 +8,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._segment_index import containing_segments
 
 
 MAX_EVIDENCE_ROWS = 50
@@ -360,9 +361,7 @@ def _ics_identity(
         address = ipaddress.ip_address(ip)
     except ValueError:
         return None
-    for segment in segments:
-        if address not in segment.network:
-            continue
+    for segment in containing_segments(segments, address):
         descriptor = f"{segment.name} {segment.role}"
         if _contains_role(descriptor, DMZ_ROLE_TOKENS):
             return None

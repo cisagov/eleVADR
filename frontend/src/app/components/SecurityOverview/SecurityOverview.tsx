@@ -13,6 +13,15 @@ import { InvestigationFilter, SelectedEntity } from "../../types/Investigation";
 import { deriveFindings } from "../FindingsPanel/FindingsPanel";
 import Panel from "../Panel/Panel";
 import "./SecurityOverview.css";
+import {
+  allServices,
+  unansweredProbeServices,
+} from "../../utils/serviceGroups";
+import {
+  reportLimit,
+  uniqueConnectionCount,
+  uniqueConnectionsCountedFromLimitedList,
+} from "../../utils/reportCounts";
 
 interface SecurityOverviewProps {
   report: ElevadrReport;
@@ -71,14 +80,15 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
   const { modules } = report;
   const findings = useMemo(() => deriveFindings(report), [report]);
 
+  // Named and unnamed services (such as tcp/502) both count as observed protocols.
   const serviceData = useMemo(
     () =>
-      [...modules.service_count_panel.service_connections_count.known_services]
+      allServices(report)
         .filter((item) => item.count > 0)
         .sort((a, b) => b.count - a.count)
         .slice(0, 8)
         .map((item) => ({ name: item.name, connections: item.count })),
-    [modules.service_count_panel.service_connections_count.known_services],
+    [report],
   );
 
   const useLogScale = useMemo(() => {
@@ -115,21 +125,31 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
     return connections.size;
   }, [findings]);
 
-  const uniqueConnections = useMemo(() => {
-    const keys = new Set<string>();
-    modules.connection_success_panel.connections.forEach((connection) => {
-      const src = connection["src_endpoint.ip"];
-      const dst = connection["dst_endpoint.ip"];
-      if (!src || !dst) return;
-      const pair = [src, dst].sort().join("|");
-      const protocol =
-        connection["connection_info.protocol_name"] ||
-        connection["service.name"] ||
-        `port:${connection["dst_endpoint.port"] ?? "unknown"}`;
-      keys.add(`${pair}|${protocol}`);
-    });
-    return keys.size;
-  }, [modules.connection_success_panel.connections]);
+  // Capture-wide when the report carries it (the listed connections can be a limited sample).
+  const uniqueConnections = useMemo(
+    () => uniqueConnectionCount(report),
+    [report],
+  );
+  const connectionsNote = useMemo(() => {
+    if (!uniqueConnectionsCountedFromLimitedList(report)) return null;
+    const limit = reportLimit(report, "connections");
+    return limit
+      ? `Counted from the ${limit.listed.toLocaleString()} listed of ${limit.total.toLocaleString()} connections`
+      : null;
+  }, [report]);
+  // Devices include every host in the Detection Context asset list, even ones with no traffic in this capture.
+  const inventoryOnlyHosts = modules.device_panel.inventory_only_hosts ?? 0;
+  const observedHosts = modules.device_panel.observed_hosts ?? 0;
+  const probedServices = useMemo(
+    () => unansweredProbeServices(report),
+    [report],
+  );
+  const findingsNote = useMemo(() => {
+    const limit = reportLimit(report, "findings");
+    return limit
+      ? `${limit.listed.toLocaleString()} of ${limit.total.toLocaleString()} detector findings listed`
+      : null;
+  }, [report]);
 
   const subnetCount = useMemo(() => {
     const subnets = new Set<string>();
@@ -278,6 +298,12 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
               >
                 {implicatedDevices.toLocaleString()} implicated in findings
               </button>
+              {inventoryOnlyHosts > 0 && (
+                <small className="summary-unified-note">
+                  {inventoryOnlyHosts.toLocaleString()} have no connections in
+                  this capture (from the Detection Context asset list)
+                </small>
+              )}
             </article>
 
             <article className="summary-unified-metric">
@@ -318,6 +344,19 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
               >
                 {implicatedServices.toLocaleString()} implicated in findings
               </button>
+              {probedServices.length > 0 && (
+                <small
+                  className="summary-unified-note"
+                  title="These TCP ports only received connection attempts that nothing answered, such as a port scan. They are listed under Service Inventory but not counted as services."
+                >
+                  Not counted: {probedServices.length.toLocaleString()} TCP
+                  port(s) with no reply (
+                  {probedServices
+                    .reduce((sum, service) => sum + service.count, 0)
+                    .toLocaleString()}{" "}
+                  attempts)
+                </small>
+              )}
             </article>
 
             <article className="summary-unified-metric">
@@ -349,6 +388,11 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
               >
                 {implicatedConnections.toLocaleString()} implicated in findings
               </button>
+              {connectionsNote && (
+                <small className="summary-unified-note">
+                  {connectionsNote}
+                </small>
+              )}
             </article>
 
             <article className="summary-unified-metric summary-unified-metric-findings">
@@ -401,6 +445,9 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
               >
                 {priorityFindings.toLocaleString()} high-priority findings
               </button>
+              {findingsNote && (
+                <small className="summary-unified-note">{findingsNote}</small>
+              )}
             </article>
           </div>
 
@@ -486,7 +533,10 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
               <ul>
                 <li>
                   <strong>{modules.device_panel.hosts.toLocaleString()}</strong>{" "}
-                  devices observed across OT, IT, and network classifications.
+                  {inventoryOnlyHosts > 0
+                    ? `devices (${observedHosts.toLocaleString()} seen in this capture's connections, ${inventoryOnlyHosts.toLocaleString()} only in the Detection Context asset list)`
+                    : "devices observed"}{" "}
+                  across OT, IT, and network classifications.
                 </li>
                 <li>
                   <strong>{totalServices.toLocaleString()}</strong> services

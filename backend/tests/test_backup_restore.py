@@ -121,8 +121,11 @@ def test_failed_restore_puts_the_old_storage_back(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(br, "_dump_database", lambda db, out: {})
     monkeypatch.setattr(br, "_restore_database", fake_restore_database)
 
+    archive = tmp_path / "backup.zip"
+    archive.write_bytes(b"")
+
     with pytest.raises(RuntimeError, match="database restore failed"):
-        br.restore_backup(tmp_path / "backup.zip", yes=True)
+        br.restore_backup(archive, yes=True, allow_unencrypted=True)
 
     assert _tree(storage) == {"users/old/a.txt": "old"}
     assert calls["restore"] == 2

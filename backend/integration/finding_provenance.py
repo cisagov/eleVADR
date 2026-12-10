@@ -11,18 +11,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from backend.integration.finding_redaction import SENSITIVE_FIELD_FRAGMENTS, is_sensitive_field, scrub_text
+
+__all__ = ["SENSITIVE_FIELD_FRAGMENTS", "attach_finding_provenance"]
 
 MAX_PROVENANCE_SOURCES = 10
-SENSITIVE_FIELD_FRAGMENTS = (
-    "password",
-    "passwd",
-    "community",
-    "credential",
-    "secret",
-    "token",
-    "authorization",
-    "cookie",
-)
 
 _CONTEXT_LOG_NAMES = {
     "connections": "conn",
@@ -70,17 +63,16 @@ _CONTEXT_LOG_NAMES = {
 }
 
 
-def _safe_value(key: str, value: Any) -> Any:
-    lowered = key.lower()
-    if any(fragment in lowered for fragment in SENSITIVE_FIELD_FRAGMENTS):
+def _safe_value(key: str, value: Any, row: Mapping[str, Any] | None = None) -> Any:
+    if is_sensitive_field(key, row):
         return "<redacted>"
-    return value
+    return scrub_text(value) if isinstance(value, str) else value
 
 
 def _fields_for_row(row: Mapping[str, Any], *, keys: set[str] | None = None) -> dict[str, Any]:
     selected = row.keys() if keys is None else (key for key in row.keys() if key in keys)
     return {
-        str(key): _safe_value(str(key), row[key])
+        str(key): _safe_value(str(key), row[key], row)
         for key in sorted(selected, key=str)
     }
 

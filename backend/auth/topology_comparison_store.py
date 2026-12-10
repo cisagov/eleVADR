@@ -2,6 +2,8 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from .limits import SAVE_LOCK, ensure_room, limit_from_env
+
 STATUSES = {"All", "New", "Not observed", "Count changed"}
 
 
@@ -57,12 +59,17 @@ class MongoTopologyComparisonStore:
 
     def save(self, owner_id, payload):
         data = validate_comparison(payload)
-        now = datetime.now(UTC)
-        data["updatedAt"] = now.isoformat()
-        self.collection.update_one(
-            {"owner_id": owner_id, "comparison_id": data["id"]},
-            {"$set": {"data": data, "updated_at": now}}, upsert=True,
-        )
+        with SAVE_LOCK:
+            ensure_room(
+                self.collection, {"owner_id": owner_id}, {"owner_id": owner_id, "comparison_id": data["id"]},
+                limit=limit_from_env("ELEVADR_MAX_TOPOLOGY_COMPARISONS", 100), label="topology comparisons",
+            )
+            now = datetime.now(UTC)
+            data["updatedAt"] = now.isoformat()
+            self.collection.update_one(
+                {"owner_id": owner_id, "comparison_id": data["id"]},
+                {"$set": {"data": data, "updated_at": now}}, upsert=True,
+            )
         return data
 
     def delete(self, owner_id, comparison_id):

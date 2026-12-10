@@ -208,7 +208,7 @@ export const DETECTION_MODULE_DETAILS: Record<string, DetectionModuleDetail> = {
     relevance:
       "A sudden burst of writes or programming actions from an engineering workstation can indicate unusual maintenance, automation mistakes, compromised credentials, or rapid unauthorized process changes.",
     requiredLogs: [],
-    requiredAnyLogs: ["modbus", "dnp3", "s7comm", "enip"],
+    requiredAnyLogs: ["modbus", "dnp3", "s7comm", "enip", "cip"],
     ...evidenceMetadata.engineering_workstation_control_burst,
   },
   enip_cip_write_session_abuses: {
@@ -400,7 +400,7 @@ export const DETECTION_MODULE_DETAILS: Record<string, DetectionModuleDetail> = {
   },
   netbios_smbv1_exposure: {
     id: "netbios_smbv1_exposure",
-    name: "NetBIOS / SMBv1 Exposure",
+    name: "NetBIOS Exposure",
     description:
       "Identifies NetBIOS traffic on ports 137-139 crossing configured network-segment boundaries or involving public Internet addresses.",
     relevance:
@@ -493,8 +493,8 @@ export const DETECTION_MODULE_DETAILS: Record<string, DetectionModuleDetail> = {
       "Identifies long-validity and self-issued TLS certificates presented by configured OT management endpoints.",
     relevance:
       "Weak, expired, mismatched, or otherwise risky certificates on OT management services can reduce trust in administrative sessions and make interception or impersonation easier.",
-    requiredLogs: [],
-    requiredAnyLogs: ["ssl", "x509"],
+    requiredLogs: ["ssl", "x509"],
+    requiredAnyLogs: [],
     ...evidenceMetadata.ot_management_certificate_risk,
   },
   ot_outbound_internet_any_protocol: {
@@ -538,7 +538,7 @@ export const DETECTION_MODULE_DETAILS: Record<string, DetectionModuleDetail> = {
     relevance:
       "PLC logic or firmware changes can alter physical process behavior; unexpected update activity should be closely tied to approved maintenance and engineering actions.",
     requiredLogs: [],
-    requiredAnyLogs: ["modbus", "s7comm", "enip", "dnp3"],
+    requiredAnyLogs: ["modbus", "s7comm", "enip", "cip", "dnp3"],
     ...evidenceMetadata.plc_program_logic_firmware_update,
   },
   plc_rtu_peer_change: {
@@ -746,8 +746,8 @@ export const DETECTION_MODULE_DETAILS: Record<string, DetectionModuleDetail> = {
       "Detects TLS sessions whose SNI/server identity does not match the presented certificate and certificates reused broadly across unrelated server hosts/domains.",
     relevance:
       "Unusual reuse of the same certificate across unrelated names or destinations can indicate shared infrastructure, interception, misconfiguration, or suspicious service hosting.",
-    requiredLogs: [],
-    requiredAnyLogs: ["ssl", "x509"],
+    requiredLogs: ["ssl", "x509"],
+    requiredAnyLogs: [],
     ...evidenceMetadata.tls_sni_certificate_reuse,
   },
   unexpected_dhcp_server: {

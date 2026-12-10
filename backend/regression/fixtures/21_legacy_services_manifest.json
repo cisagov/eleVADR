@@ -1,0 +1,36 @@
+{
+  "context": "02_legacy_high_risk_context.json",
+  "expected": {
+    "detectorModulesCompleted": 60,
+    "detectorModulesFailed": 0,
+    "findingCount": 24,
+    "modulesWithFindings": {
+      "brute_force_authentication": 1,
+      "cleartext_credentials": 2,
+      "control_system_enterprise_non_dmz": 9,
+      "cross_purdue_level_traffic": 1,
+      "database_service_exposed": 1,
+      "deprecated_insecure_services_protocols": 4,
+      "deprecated_vpn_protocol": 1,
+      "irc_traffic_detected": 1,
+      "protocol_unexpected_high_risk_port": 1,
+      "remote_access_tool_exposure": 1,
+      "unknown_rogue_devices": 2
+    },
+    "plaintextFtpPasswordInReport": false,
+    "plaintextHttpPasswordInReport": false,
+    "zeekLogTypes": [
+      "conn",
+      "ftp",
+      "http",
+      "irc",
+      "packet_filter",
+      "rdp",
+      "rfb"
+    ]
+  },
+  "id": "21_legacy_services",
+  "name": "Legacy services replacement for frozen Dataset 02",
+  "pcap": "21_legacy_services.pcap",
+  "provenance": "Expected values recorded from a real Zeek 9.0.0 run on the project owner's machine and reviewed by hand; not derived from the original Dataset 02."
+}

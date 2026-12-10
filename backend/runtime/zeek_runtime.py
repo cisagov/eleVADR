@@ -11,6 +11,8 @@ progress callback so the frontend can distinguish downloading from Zeek analysis
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import os
 import re
 import shlex
@@ -26,6 +28,7 @@ from typing import Callable, Sequence
 from backend.integration.detector_runtime import ensure_detector_package
 
 DEFAULT_ZEEK_DOCKER_IMAGE = "zeek/zeek:9.0.0"
+DEFAULT_ZEEK_TIMEOUT_SECONDS = 3600.0
 RUNTIME_POLICY = Path(__file__).with_name("elevadr_runtime.zeek")
 
 PASSWORD_CAPTURE_OPTIONS: tuple[str, ...] = (
@@ -133,8 +136,15 @@ def _run_zeek_with_activity(
     cwd: Path | None = None, runtime_label: str = "Zeek",
     heartbeat_seconds: float = 3.0,
     docker_container: str | None = None,
+    timeout_seconds: float | None = None,
+    max_output_bytes: int | None = None,
 ) -> None:
-    """Report observed log activity without inventing packet-based completion percentages."""
+    """Report observed log activity without inventing packet-based completion percentages.
+
+    When ``timeout_seconds`` is set, a run that exceeds it is stopped (the container
+    included) and reported as a ``RuntimeError``: a pathological capture must not be
+    able to occupy the machine indefinitely.
+    """
     started = time.monotonic()
     # A file avoids pipe deadlocks for verbose Zeek executions.
     with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as output:
@@ -144,10 +154,20 @@ def _run_zeek_with_activity(
             raise RuntimeError(f"Zeek runtime command could not be started: {command[0]}") from exc
         try:
             while process.poll() is None:
+                if timeout_seconds is not None and time.monotonic() - started > timeout_seconds:
+                    raise ZeekTimeout(
+                        f"Zeek exceeded the {timeout_seconds:g}-second time limit and was stopped. "
+                        "Raise ELEVADR_ZEEK_TIMEOUT_SECONDS (0 disables the limit) if this capture is legitimately large."
+                    )
                 elapsed = int(time.monotonic() - started)
                 logs = sorted(output_path.glob("*.log"))
                 nonempty = [(log.name, log.stat().st_size) for log in logs if log.is_file()]
                 bytes_written = sum(size for _, size in nonempty)
+                if max_output_bytes is not None and bytes_written > max_output_bytes:
+                    raise ZeekOutputTooLarge(
+                        f"Zeek wrote more than {max_output_bytes // (1024 * 1024)} MiB of logs and was stopped. "
+                        "Raise ELEVADR_ZEEK_MAX_LOG_MB (0 disables the limit) if this capture is legitimately large."
+                    )
                 names = ", ".join(name for name, _ in nonempty[:5])
                 detail = (
                     f"{runtime_label} | Elapsed {elapsed // 60}m {elapsed % 60:02d}s | "
@@ -173,6 +193,7 @@ def _run_zeek_with_activity(
         if process.returncode != 0:
             output.seek(0)
             detail = output.read()[-4000:].strip() or f"exit code {process.returncode}"
+            logging.getLogger("elevadr.zeek").warning("Zeek exited with code %s:\n%s", process.returncode, detail)
             raise RuntimeError(f"Zeek execution failed: {detail}")
     _emit(progress, "zeek-running", None, "Zeek finished processing capture; preparing logs…", f"Elapsed {int(time.monotonic() - started)}s")
 
@@ -191,8 +212,127 @@ def _stop_zeek_container(docker: str, container: str) -> None:
             continue
 
 
+class ZeekTimeout(RuntimeError):
+    """Zeek ran longer than the configured limit."""
+
+
+class ZeekOutputTooLarge(RuntimeError):
+    """Zeek's logs grew past the configured size, which would exhaust memory when parsed."""
+
+
+DEFAULT_ZEEK_MAX_LOG_MB = 2048
+
+
+def _zeek_max_output_bytes() -> int | None:
+    """``ELEVADR_ZEEK_MAX_LOG_MB``: cap on total Zeek log size (default 2048 MiB); 0 disables it.
+
+    The parser loads whole logs into memory, so an unbounded log from a crafted capture is a
+    denial-of-service vector.
+    """
+    raw = os.environ.get("ELEVADR_ZEEK_MAX_LOG_MB", "").strip()
+    try:
+        value = float(raw) if raw else float(DEFAULT_ZEEK_MAX_LOG_MB)
+    except ValueError:
+        value = float(DEFAULT_ZEEK_MAX_LOG_MB)
+    return int(value * 1024 * 1024) if value > 0 else None
+
+
+def _zeek_timeout_seconds() -> float | None:
+    """``ELEVADR_ZEEK_TIMEOUT_SECONDS``: default one hour; 0 (or negative) disables the limit."""
+    raw = os.environ.get("ELEVADR_ZEEK_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_ZEEK_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_ZEEK_TIMEOUT_SECONDS
+    return value if value > 0 else None
+
+
+_MEMORY_RE = re.compile(r"^\d+[bkmgBKMG]?$")
+_CPUS_RE = re.compile(r"^\d+(\.\d+)?$")
+_PIDS_RE = re.compile(r"^\d+$")
+
+
+def _docker_hardening_args() -> list[str]:
+    """Isolation flags for the Zeek container, which parses untrusted capture files.
+
+    - no network: Zeek reads a file and needs none, so a parser exploit cannot reach out or pivot;
+    - all capabilities dropped except DAC_OVERRIDE, which Linux hosts need so the container's
+      root can read a 0600 capture and write the output directory;
+    - no privilege escalation, a process limit, a memory limit without swap, and a CPU limit.
+
+    ``ELEVADR_ZEEK_DOCKER_HARDENING=off`` restores the unrestricted behavior for troubleshooting only.
+    Resource limits are tunable with ELEVADR_ZEEK_MEMORY (default 4g), ELEVADR_ZEEK_CPUS (default 2)
+    and ELEVADR_ZEEK_PIDS (default 512); 0 or ``unlimited`` removes a limit.
+    """
+    if os.environ.get("ELEVADR_ZEEK_DOCKER_HARDENING", "standard").strip().lower() == "off":
+        return []
+    args = [
+        "--network", "none",
+        "--cap-drop", "ALL",
+        "--cap-add", "DAC_OVERRIDE",
+        "--security-opt", "no-new-privileges",
+    ]
+
+    def setting(name: str, default: str, pattern: re.Pattern[str]) -> str | None:
+        value = os.environ.get(name, default).strip()
+        if value.lower() in {"", "0", "unlimited"}:
+            return None
+        if not pattern.fullmatch(value):
+            raise RuntimeError(f"Invalid {name}={value!r}; refusing to start Zeek without a valid resource limit.")
+        return value
+
+    pids = setting("ELEVADR_ZEEK_PIDS", "512", _PIDS_RE)
+    if pids:
+        args += ["--pids-limit", pids]
+    memory = setting("ELEVADR_ZEEK_MEMORY", "4g", _MEMORY_RE)
+    if memory:
+        args += ["--memory", memory, "--memory-swap", memory]
+    cpus = setting("ELEVADR_ZEEK_CPUS", "2", _CPUS_RE)
+    if cpus:
+        args += ["--cpus", cpus]
+    return args
+
+
+def _verify_image_digest(runtime: ZeekRuntime) -> None:
+    """Refuse to run if ELEVADR_ZEEK_IMAGE_DIGEST is set and the local image differs.
+
+    Tags can be re-pointed; a digest cannot. Find the current digest with
+    ``python -m backend.runtime.zeek_runtime digest`` and pin it in the env file.
+    """
+    expected = os.environ.get("ELEVADR_ZEEK_IMAGE_DIGEST", "").strip().lower()
+    if not expected:
+        return
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
+        raise RuntimeError("ELEVADR_ZEEK_IMAGE_DIGEST must look like sha256:<64 hex characters>.")
+    image = _require_docker_image(runtime)
+    result = subprocess.run(
+        [runtime.command[0], "image", "inspect", "--format", "{{json .RepoDigests}}", image],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not inspect the Zeek image {image} to verify its pinned digest.")
+    try:
+        digests = [str(item).lower() for item in json.loads(result.stdout or "[]")]
+    except ValueError as exc:
+        raise RuntimeError(f"Could not read the digests of Zeek image {image}.") from exc
+    if not any(item == expected or item.endswith("@" + expected) for item in digests):
+        raise RuntimeError(
+            f"Zeek image {image} does not match the pinned digest {expected}. "
+            "Refusing to analyze with an image that may have changed."
+        )
+
+
+def _require_docker_image(runtime: ZeekRuntime) -> str:
+    """Explicit check (an ``assert`` would vanish under ``python -O``)."""
+    if not runtime.docker_image:
+        raise RuntimeError("A Docker Zeek runtime was selected but no Zeek image is configured.")
+    return runtime.docker_image
+
+
 def _docker_image_available(runtime: ZeekRuntime) -> bool:
-    assert runtime.docker_image
+    _require_docker_image(runtime)
     completed = subprocess.run(
         [runtime.command[0], "image", "inspect", runtime.docker_image],
         stdout=subprocess.DEVNULL,
@@ -203,7 +343,7 @@ def _docker_image_available(runtime: ZeekRuntime) -> bool:
 
 
 def _pull_docker_image(runtime: ZeekRuntime, progress: ProgressCallback | None) -> None:
-    assert runtime.docker_image
+    _require_docker_image(runtime)
     _emit(progress, "docker-pull", 5, f"Downloading Zeek Docker image {runtime.docker_image}…", "Starting Docker image pull")
     try:
         process = subprocess.Popen(
@@ -254,7 +394,7 @@ def _pull_docker_image(runtime: ZeekRuntime, progress: ProgressCallback | None) 
 
 
 def _ensure_docker_image(runtime: ZeekRuntime, progress: ProgressCallback | None) -> None:
-    assert runtime.docker_image
+    _require_docker_image(runtime)
     _emit(progress, "docker-check", 3, "Checking Zeek Docker runtime…", runtime.docker_image)
     try:
         if _docker_image_available(runtime):
@@ -279,13 +419,25 @@ def _run_native(runtime: ZeekRuntime, pcap_path: Path, output_path: Path, progre
     _run_zeek_with_activity(
         [*runtime.command, "-r", str(pcap_path), *PASSWORD_CAPTURE_OPTIONS, str(policy_path)],
         output_path=output_path, progress=progress, cwd=output_path, runtime_label=runtime.label,
+        timeout_seconds=_zeek_timeout_seconds(), max_output_bytes=_zeek_max_output_bytes(),
     )
 
 
 def _run_docker(runtime: ZeekRuntime, pcap_path: Path, output_path: Path, progress: ProgressCallback | None) -> None:
-    assert runtime.docker_image
+    _require_docker_image(runtime)
     _ensure_docker_image(runtime, progress)
+    _verify_image_digest(runtime)
     input_dir = pcap_path.parent.resolve()
+    staging: Path | None = None
+    if input_dir == Path(tempfile.gettempdir()).resolve():
+        # Never mount the shared temp directory: it holds other jobs' captures. Expose only this file.
+        staging = Path(tempfile.mkdtemp(prefix="elevadr-zeek-input-"))
+        staged = staging / pcap_path.name
+        try:
+            os.link(pcap_path, staged)
+        except OSError:
+            shutil.copyfile(pcap_path, staged)
+        pcap_path, input_dir = staged, staging.resolve()
     output_dir = output_path.resolve()
     policy_path = _runtime_policy_copy(output_path)
     container_name = f"elevadr-zeek-{uuid.uuid4().hex}"
@@ -293,7 +445,10 @@ def _run_docker(runtime: ZeekRuntime, pcap_path: Path, output_path: Path, progre
         runtime.command[0],
         "run",
         "--name", container_name,
+        "--label", "elevadr.managed=true",
+        "--label", "elevadr.component=zeek",
         "--rm",
+        *_docker_hardening_args(),
         "-v",
         f"{input_dir}:/input:ro",
         "-v",
@@ -309,7 +464,11 @@ def _run_docker(runtime: ZeekRuntime, pcap_path: Path, output_path: Path, progre
     ]
     _emit(progress, "zeek-running", None, "Analyzing PCAP with Zeek…", f"Docker image: {runtime.docker_image}")
     try:
-        _run_zeek_with_activity(command, output_path=output_path, progress=progress, runtime_label=runtime.label, docker_container=container_name)
+        _run_zeek_with_activity(
+            command, output_path=output_path, progress=progress, runtime_label=runtime.label,
+            docker_container=container_name, timeout_seconds=_zeek_timeout_seconds(),
+            max_output_bytes=_zeek_max_output_bytes(),
+        )
     except RuntimeError as exc:
         message = str(exc)
         if "docker daemon" in message.lower() or "cannot connect" in message.lower():
@@ -317,6 +476,9 @@ def _run_docker(runtime: ZeekRuntime, pcap_path: Path, output_path: Path, progre
                 "Docker was found but is not running. Start Docker Desktop and retry PCAP analysis."
             ) from exc
         raise
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def run_zeek_on_pcap(
@@ -350,3 +512,39 @@ def run_zeek_on_pcap(
     _emit(progress, "parsing-zeek", 82, "Parsing Zeek logs…", str(output_path))
     context = load_zeek_directory(output_path)
     return context, output_path
+
+
+def _main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Inspect the Zeek runtime eleVADR will use")
+    parser.add_argument("command", choices=("describe", "digest"), help="describe the runtime, or print the local image digest to pin")
+    args = parser.parse_args(argv)
+    if args.command == "describe":
+        print(describe_zeek_runtime())
+        return 0
+    try:
+        runtime = resolve_zeek_runtime()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    if runtime.kind != "docker":
+        print("The Zeek runtime is native, not Docker; there is no image digest to pin.")
+        return 2
+    image = _require_docker_image(runtime)
+    result = subprocess.run(
+        [runtime.command[0], "image", "inspect", "--format", "{{json .RepoDigests}}", image],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    digests = json.loads(result.stdout or "[]") if result.returncode == 0 else []
+    if not digests:
+        print(f"ERROR: image {image} is not available locally (or has no registry digest). Run prepare_zeek_runtime.bat first.")
+        return 1
+    print(digests[0])
+    print("Pin it by adding this line to .elevadr-platform.env:")
+    print(f"ELEVADR_ZEEK_IMAGE_DIGEST={digests[0].split('@', 1)[-1]}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

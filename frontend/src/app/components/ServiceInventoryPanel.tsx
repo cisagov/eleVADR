@@ -9,6 +9,7 @@ import {
   ServiceCountPanel as ServiceCountPanelType,
 } from "../types/Report";
 import "./ServiceInventoryPanel.css";
+import { unnamedServicePort } from "../utils/serviceGroups";
 
 interface ServiceInventoryPanelProps {
   serviceCount: ServiceCountPanelType;
@@ -78,7 +79,7 @@ const ServiceInventoryPanel: React.FC<ServiceInventoryPanelProps> = ({
       serviceCount.service_connections_count.unknown_services,
     ).map(([name, connections]) => ({
       name,
-      port: null,
+      port: unnamedServicePort(name),
       connections,
       classification: "Other / Unclassified",
       description:
@@ -87,6 +88,26 @@ const ServiceInventoryPanel: React.FC<ServiceInventoryPanelProps> = ({
 
     return [...knownRows, ...supplementalOtRows, ...otherRows];
   }, [serviceCount, otServices]);
+
+  const probeRows = useMemo<ServiceInventoryRow[]>(
+    () =>
+      Object.entries(
+        serviceCount.service_connections_count.unanswered_probe_services ?? {},
+      )
+        .map(([name, connections]) => ({
+          name,
+          port: unnamedServicePort(name),
+          connections: Number(connections) || 0,
+          classification: "Other / Unclassified" as const,
+          description:
+            "Connection attempts to this port were never answered (a scan or a closed port).",
+        }))
+        .sort(
+          (a, b) =>
+            b.connections - a.connections || a.name.localeCompare(b.name),
+        ),
+    [serviceCount],
+  );
 
   const visibleRows = useMemo(
     () =>
@@ -255,6 +276,26 @@ const ServiceInventoryPanel: React.FC<ServiceInventoryPanelProps> = ({
           );
         })}
       </div>
+
+      {probeRows.length > 0 && (
+        <details className="service-inventory-probes">
+          <summary>
+            Unanswered probes: {probeRows.length.toLocaleString()} TCP port(s),{" "}
+            {probeRows
+              .reduce((sum, row) => sum + row.connections, 0)
+              .toLocaleString()}{" "}
+            attempts. Nothing replied, so these are not counted as services.
+          </summary>
+          <SortableTable
+            columns={columns}
+            data={probeRows}
+            filterable={true}
+            filterPlaceholder="Search unanswered probes..."
+            emptyMessage="No unanswered probes"
+            onRowClick={(row) => onSelect?.({ type: "service", id: row.name })}
+          />
+        </details>
+      )}
     </Panel>
   );
 };

@@ -13,7 +13,7 @@ Both adapters must stay in parity so frontend-side tooling and the backend agree
 
 The canonical input is a valid Detection Context profile with `schemaVersion: 3`, using the frontend field names defined in `frontend/src/app/components/DetectionConfiguration/types.ts`.
 
-The parity fixtures live in `backend/reference/parity_profiles/` and cover:
+The parity fixtures live in `backend/reference/contract_profiles/` and cover:
 
 1. minimal/empty context;
 2. scanner-observed facts with no authorization;
@@ -65,7 +65,7 @@ To compile one fixture through the real TypeScript adapter directly:
 
 ```bash
 node eleVADR/backend/integration/compile_frontend_metadata.cjs \
-  eleVADR/backend/reference/parity_profiles/comprehensive.json
+  eleVADR/backend/reference/contract_profiles/comprehensive.json
 ```
 
 ## Change rule

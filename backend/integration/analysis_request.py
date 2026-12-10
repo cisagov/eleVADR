@@ -11,7 +11,7 @@ from typing import Any
 
 from backend.adapters.detection_context_adapter import compile_detection_context_metadata
 from backend.integration.api_contract import (
-    REQUEST_CONTRACT_VERSION as CONTRACT_VERSION,
+    REQUEST_CONTRACT_VERSION as CONTRACT_VERSION,  # noqa: F401  (re-exported for tests)
     validate_api_request,
 )
 

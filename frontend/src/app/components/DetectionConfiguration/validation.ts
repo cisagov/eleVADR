@@ -75,9 +75,10 @@ export function isValidPort(value: number | undefined): boolean {
     (Number.isInteger(value) && value >= 1 && value <= 65535)
   );
 }
-export function isValidVlan(value: number | undefined): boolean {
+export function isValidVlan(value: number | null | undefined): boolean {
   return (
     value === undefined ||
+    value === null ||
     (Number.isInteger(value) && value >= 0 && value <= 4095)
   );
 }
@@ -364,7 +365,192 @@ export function validateProfile(
         severity: "error",
       });
   });
-  return issues;
+  return describeIssues(profile, issues);
+}
+
+export type PairFilter = "all" | "no-port" | "bad-port" | "no-protocol" | "no-service" | "invalid" | "duplicate";
+
+const PORTLESS_PROTOCOLS = new Set(["icmp", "icmpv6", "ipv6-icmp", "igmp", "arp"]);
+
+/** True when an observed communication lacks a destination port that its protocol would normally have. */
+export function lacksPort(pair: { protocol?: string; destinationPort?: number | null }): boolean {
+  const protocol = (pair.protocol || "").trim().toLowerCase();
+  if (PORTLESS_PROTOCOLS.has(protocol)) return false;
+  return pair.destinationPort === undefined || pair.destinationPort === null || Number.isNaN(pair.destinationPort);
+}
+
+/** A port that is present but outside 1 to 65535. Port 0 is invalid, as is anything above 65535. */
+export function hasInvalidPort(pair: { destinationPort?: number | null }): boolean {
+  const port = pair.destinationPort;
+  if (port === undefined || port === null) return false;
+  return !isValidPort(port);
+}
+
+export function pairMatchesFilter(
+  pair: { id: string; protocol?: string; service?: string; destinationPort?: number | null },
+  filter: PairFilter,
+  issues: ValidationIssue[],
+): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "no-port":
+      return lacksPort(pair);
+    case "bad-port":
+      return hasInvalidPort(pair);
+    case "no-protocol":
+      return !(pair.protocol || "").trim();
+    case "no-service":
+      return !(pair.service || "").trim();
+    case "invalid":
+      return issues.some((x) => x.severity === "error" && x.path.startsWith(`pairs.${pair.id}.`) && !x.path.endsWith(".duplicate"));
+    case "duplicate":
+      return issues.some((x) => x.path === `pairs.${pair.id}.duplicate`);
+  }
+}
+
+type ViewPair = {
+  id: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  protocol?: string;
+  service?: string;
+  destinationPort?: number | null;
+};
+
+/** Ids of the communications a filter and search show right now. Null means "no filter: show everything". */
+export function pairsInView(
+  pairs: ViewPair[],
+  filter: PairFilter,
+  query: string,
+  issues: ValidationIssue[],
+): Set<string> | null {
+  const q = query.trim().toLowerCase();
+  if (filter === "all" && !q) return null;
+  return new Set(
+    pairs
+      .filter((x) => pairMatchesFilter(x, filter, issues))
+      .filter(
+        (x) =>
+          !q ||
+          `${x.sourceIp ?? ""} ${x.destinationIp ?? ""} ${x.protocol || ""} ${x.destinationPort ?? ""} ${x.service || ""}`
+            .toLowerCase()
+            .includes(q),
+      )
+      .map((x) => x.id),
+  );
+}
+
+export interface IssueGroup {
+  /** For communication problems: the Observed Communications filter that lists exactly these entries. */
+  pairFilter?: PairFilter;
+  message: string;
+  severity: "error" | "warning";
+  tab?: string;
+  tabLabel?: string;
+  /** Description of each affected entry, with the offending value when known. */
+  items: string[];
+}
+
+function pairFilterFor(issue: ValidationIssue): PairFilter | undefined {
+  const [group, , field] = issue.path.split(".");
+  if (group !== "pairs") return undefined;
+  if (field === "destinationPort") return "bad-port";
+  if (field === "duplicate") return "duplicate";
+  return "invalid";
+}
+
+/** Groups issues with the same message and tab, so 35 identical errors read as one problem. */
+export function groupIssues(issues: ValidationIssue[]): IssueGroup[] {
+  const groups = new Map<string, IssueGroup>();
+  for (const issue of issues) {
+    const key = `${issue.severity}|${issue.tab ?? ""}|${issue.message}`;
+    const group =
+      groups.get(key) ??
+      {
+        message: issue.message,
+        severity: issue.severity,
+        tab: issue.tab,
+        tabLabel: issue.tabLabel,
+        pairFilter: pairFilterFor(issue),
+        items: [],
+      };
+    if (issue.item) {
+      const text = issue.value !== undefined && issue.value !== "" ? `${issue.item}: entered "${issue.value}"` : issue.item;
+      if (!group.items.includes(text)) group.items.push(text);
+    }
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort(
+    (a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1) || b.items.length - a.items.length,
+  );
+}
+
+const ISSUE_TABS: Record<string, { tab: string; label: string; noun: string }> = {
+  segments: { tab: "segments", label: "Network Segments", noun: "Network segment" },
+  assets: { tab: "assets", label: "Asset Inventory", noun: "Asset" },
+  infrastructure: { tab: "infrastructure", label: "Trusted Infrastructure", noun: "Trusted infrastructure entry" },
+  pairs: { tab: "communications", label: "Observed Communications", noun: "Communication" },
+  segmentPairs: { tab: "segmentPairs", label: "Segment Exceptions", noun: "Segment exception" },
+  controlActions: { tab: "controlActions", label: "Control Authorization", noun: "Control authorization" },
+  allowedHosts: { tab: "ignoredHosts", label: "Global Suppressions", noun: "Suppressed host" },
+  externalDestinations: { tab: "externalDestinations", label: "Approved External Destinations", noun: "Approved external destination" },
+};
+
+/** Adds which entry, which value and which tab to each issue, so it can be found and fixed. */
+function describeIssues(
+  profile: DetectionConfigurationProfile,
+  issues: ValidationIssue[],
+): ValidationIssue[] {
+  return issues.map((issue) => {
+    const [group, key, field] = issue.path.split(".");
+    const info = ISSUE_TABS[group];
+    if (!info) return issue;
+    let item = info.noun;
+    let value: string | undefined;
+    const byId = <T extends { id: string }>(rows: T[]) => rows.find((row) => row.id === key);
+    if (group === "segments") {
+      const row = byId(profile.segments);
+      if (row) {
+        item = `${info.noun} "${row.name || "(unnamed)"}" (${row.cidr || "no CIDR"})`;
+        if (field === "vlanId") value = String(row.vlanId);
+        if (field === "cidr") value = row.cidr;
+      }
+    } else if (group === "assets") {
+      const row = byId(profile.assets);
+      if (row) {
+        item = `${info.noun} ${row.ip || row.hostname || "(blank)"}${row.hostname && row.ip ? ` (${row.hostname})` : ""}`;
+        if (field === "ip") value = row.ip;
+      }
+    } else if (group === "infrastructure") {
+      const row = byId(profile.infrastructure);
+      if (row) {
+        item = `${info.noun} ${row.kind.toUpperCase()} ${row.value || "(blank)"}`;
+        value = row.value;
+      }
+    } else if (group === "pairs") {
+      const row = byId(profile.communicationPairs);
+      if (row) {
+        item = `${info.noun} ${row.sourceIp || "?"} \u2192 ${row.destinationIp || "?"}${row.protocol ? ` (${row.protocol})` : ""}`;
+        if (field === "destinationPort") value = String(row.destinationPort);
+        if (field === "sourceIp") value = row.sourceIp;
+        if (field === "destinationIp") value = row.destinationIp;
+      }
+    } else if (group === "segmentPairs") {
+      const row = byId(profile.allowedSegmentPairs);
+      if (row) item = `${info.noun} ${row.sourceSegment || "?"} \u2192 ${row.destinationSegment || "?"}`;
+    } else if (group === "controlActions") {
+      const row = byId(profile.authorizedControlActions);
+      if (row) item = `${info.noun} ${row.protocol} ${row.source || "?"} \u2192 ${row.destination || "?"}`;
+    } else if (group === "allowedHosts") {
+      value = profile.allowedHosts[Number(key)];
+      item = `${info.noun} ${value ?? ""}`.trim();
+    } else if (group === "externalDestinations") {
+      value = profile.approvedExternalDestinations[Number(key)];
+      item = `${info.noun} ${value ?? ""}`.trim();
+    }
+    return { ...issue, item, value, tab: info.tab, tabLabel: info.label };
+  });
 }
 
 export function firstIssueFor(

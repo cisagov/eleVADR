@@ -1,0 +1,3 @@
+# Test tooling for the backend (not needed at runtime).
+# Runtime dependencies are pinned and hash-verified in requirements-platform.lock.txt.
+pytest>=8.3,<10

@@ -53,7 +53,6 @@ REQUIRED_FILES = (
     "backend/regression/fixtures/19_site_like_multi_hour_ot_manifest.json",
     "frontend/package.json",
     "frontend/package-lock.json",
-    "frontend/pnpm-lock.yaml",
     "frontend/src/app/App.tsx",
     "frontend/src/tests/NetworkTopologyInteraction.test.tsx",
     "first_run_elevadr.bat",

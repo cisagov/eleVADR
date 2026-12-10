@@ -160,3 +160,13 @@ skips it, stage 3 validates the saved reference report instead of running Zeek
 (reported as `PASS*`), and the gate ends with `PASS WITH WAIVER`. A present capture
 with the wrong hash, a missing generated capture, and every other check still fail.
 Unset the variable (or open a new shell) for a full pass.
+
+## Datasets 01-03 are retired from live runs
+
+The original captures for Datasets 01-03 could not be recovered (they were never committed). The gate
+validates their manifests against the saved reference reports (`--mode fixture`, no Zeek). Live Zeek
+coverage of the same scenarios now comes from replacement Datasets 21 (legacy services), 22
+(outbound/IPv6/ICMP) and 23 (mixed OT baseline). Their expected values were recorded from a real Zeek
+run and reviewed by hand; they are not derived from the originals. Known gaps are listed in each
+manifest (`known_gaps`). If the originals are ever found, restore them into `fixtures/` and run
+`python -m backend.regression.runner --mode live`.

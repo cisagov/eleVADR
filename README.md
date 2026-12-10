@@ -37,6 +37,23 @@ not installed natively).
 Zeek 8.0.5+ is optional. Without a native Zeek on `PATH`, eleVADR runs
 the `zeek/zeek:9.0.0` Docker image.
 
+### Easiest: one-click setup ###
+
+**Windows:** put the eleVADR folder on the computer and double-click
+`Setup_eleVADR.bat`. It installs whatever is missing (Python 3.12, Node.js 22,
+Docker Desktop), runs first-run setup, starts the app, and opens the browser.
+
+**Linux:** from inside the eleVADR folder run `bash elevadr.sh`. Python and
+Node.js are installed inside the folder; only Docker Engine needs `sudo`.
+
+Both explain what the next step will do and wait for a key press before each
+one (press Q to quit), and both are safe to run again. You only type the
+administrator password. Windows asks permission when software needs
+installing (click Yes), and Docker Desktop may need you to accept its
+agreement or restart the computer; run the script again afterwards and it
+continues where it stopped. See "Automated setup" in
+[Install](docs/source/install.md) for options. The manual steps follow.
+
 ### Fresh clone setup ###
 
 Clone into a short path outside cloud-synced folders such as OneDrive,
@@ -57,7 +74,8 @@ account created during first run.
 `first_run_elevadr.bat` stops at the first failure. It:
 
 1. Runs the deployment preflight (Python, Node, npm, Docker, package files).
-2. Installs `backend/requirements-platform.txt` with `pip`.
+2. Installs the hash-verified `backend/requirements-platform.lock.txt`
+   with `pip install --require-hashes`.
 3. Installs the frontend from `package-lock.json` with `npm ci`.
 4. Generates `.elevadr-platform.env` (random MongoDB credentials and JWT
    secret), starts MongoDB, and waits until it is healthy.
@@ -108,10 +126,13 @@ primary directories:
 - **.github/**: Workflows for CI/CD, binary building, and releases.
 - **backend/**: Python backend — detector module registry, auth, Detection Context compiler, and Zeek integration.
 - **frontend/**: React dashboard built with Vite.
-- **docs/**: Sphinx documentation source.
+- **docs/**: Sphinx documentation source and the source data for the generated
+  Detection Module Reference PDF (`docs/reference_pdf/`; published with each
+  release, not committed).
 - **sample_data/**: Sample eleVADR reports and Detection Context files (JSON).
 - **docker/**: Dockerfiles for the backend and MongoDB images, plus [docker/README.md](docker/README.md) with every setting and the MongoDB schema.
 - **docker-compose.yml**: Defines `mongodb`, `backend`, `elevadr-ui` and an optional `mongo-tools` helper. The Windows helper scripts start only the `mongodb` service.
+- **docker-compose.mongodb.yml**: Defines only `mongodb`, using the same hardened image as `docker-compose.yml`. `elevadr.sh` on Linux starts it. `docker-compose.mongodb.compat.yml` is an overlay that `elevadr.sh` adds when Docker cannot start MongoDB with `no-new-privileges`.
 - **\*.bat**: Windows helper scripts for setup, start/stop, backup/restore, and validation.
 
 ---
@@ -143,10 +164,12 @@ time because both use port 8765 and the same MongoDB container.
 eleVADR is developed directly on the host. You must manually install
 Zeek 8.0.5+, Node 22.22.3+, and Python 3.12+.
 
-- **Backend Setup:**
+- **Backend Setup** (exact, hash-verified versions; the version ranges live
+  in `backend/requirements-platform.txt` and the lock is regenerated from
+  them with `python freeze_platform_requirements.py`):
 
   ```bash
-  pip install -r backend/requirements-platform.txt
+  pip install --require-hashes -r backend/requirements-platform.lock.txt
   ```
 
 - **Frontend Setup:**
@@ -156,9 +179,10 @@ Zeek 8.0.5+, Node 22.22.3+, and Python 3.12+.
   npm ci
   ```
 
-  CI and the documentation build use pnpm and `pnpm-lock.yaml`. Use pnpm
-  only if you need to match them, and do not mix installers in one
-  `node_modules` folder.
+  npm and `frontend/package-lock.json` are the only supported installer
+  for local development, CI, the documentation build, and the Docker
+  image. Do not add a second lockfile (`pnpm-lock.yaml`, `yarn.lock`);
+  CI fails if one appears.
 
 ---
 

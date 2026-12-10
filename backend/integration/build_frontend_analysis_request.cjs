@@ -23,7 +23,7 @@ function loadTypeScript() {
     }
   }
   console.error(
-    "TypeScript is required. Install frontend dependencies (pnpm install) or set NODE_PATH to frontend\\node_modules.",
+    "TypeScript is required. Install frontend dependencies (npm ci) or set NODE_PATH to frontend\\node_modules.",
   );
   process.exit(3);
 }

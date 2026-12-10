@@ -2,9 +2,9 @@
 
 These are deliberate boundaries of the current handoff checkpoint.
 
-## Reference backend is not the production backend
+## Server scope: local workstation platform
 
-`backend` is an isolated implementation and integration reference. `integration/http_reference_server.py` is a local development server, not a hardened production web service. Production concerns such as organizational authentication/authorization, centralized audit logging, deployment topology, enterprise observability, and production job persistence must be supplied by the production backend.
+`backend` is the backend of the local eleVADR platform. `integration/http_reference_server.py` is a plain-HTTP server that binds to loopback by default and refuses any other bind address unless `--allow-non-loopback` is passed. It is not hardened for exposure beyond the workstation. Concerns such as organizational single sign-on, centralized audit logging, multi-host deployment topology, enterprise observability, and horizontally scaled job persistence are out of scope for this server.
 
 ## Synthetic coverage is mature, not exhaustive
 

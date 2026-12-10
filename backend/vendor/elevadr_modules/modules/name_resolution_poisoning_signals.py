@@ -89,7 +89,7 @@ class NameResolutionPoisoningSignalsModule(AnalysisModule):
             )
 
         policy = _policy(context.metadata)
-        events = [event for row in context.dns if (event := _event(row)) is not None]
+        events = _events(context.dns, policy)
         findings: list[Finding] = []
         findings.extend(_frequent_query_findings(events, policy, context.metadata))
         findings.extend(_multi_responder_findings(events, policy, context.metadata))
@@ -116,6 +116,7 @@ class NameResolutionPoisoningSignalsModule(AnalysisModule):
                 "notes": [
                     "LLMNR, NBT-NS, and mDNS are legitimate local name-resolution/discovery protocols; their presence alone is not evidence of poisoning.",
                     "Frequent-query findings are low-severity behavioral indicators and require unusually dense, diverse query activity within a short window.",
+                    "Stock Zeek writes NBT-NS responses to dns.log without a query name or answers, and mDNS responses with the responder as the sender and a multicast destination. The query name is recovered from the transaction id of the matching query within the response window, and the responder is the endpoint that did not send that query. A response with no matching query keeps no name and is not attributed.",
                     "Responder findings require response attribution from explicit response fields or response-direction port semantics; ambiguous multicast DNS transactions are not assigned to a responder.",
                     "Multiple responders for the same name or a single responder answering many names/requesters can be consistent with poisoning tools, but may also have benign explanations.",
                     "No finding produced by this module independently confirms credential interception, spoofing, or lateral movement.",
@@ -136,6 +137,81 @@ def _policy(metadata: dict[str, Any]) -> dict[str, Any]:
         "nbt_ns_query_threshold": _positive_int(raw.get("nbt_ns_query_threshold"), PROTOCOLS["nbt_ns"]["query_threshold"]),
         "mdns_query_threshold": _positive_int(raw.get("mdns_query_threshold"), PROTOCOLS["mdns"]["query_threshold"]),
     }
+
+
+def _is_reply(row: dict[str, Any]) -> bool:
+    """Stock Zeek sets rcode only on DNS replies (queries leave it unset)."""
+    for key in ("rcode_name", "rcode"):
+        value = row.get(key)
+        if value not in (None, "", "-"):
+            return True
+    return False
+
+
+def _events(rows: list[dict[str, Any]], policy: dict[str, Any]) -> list[_Event]:
+    """Normalize dns.log rows, recovering what stock Zeek omits from NBT-NS reply rows.
+
+    A reply row without a query name is matched to the earlier query row with the same protocol and
+    transaction id (within the response window). The requester is whoever sent that query; the other
+    endpoint of the reply row is the responder.
+    """
+    window = float(policy["response_window_seconds"])
+    queries: dict[tuple[str, Any], list[tuple[float, str, str]]] = defaultdict(list)
+    for row in rows:
+        source = _text(row.get("source_ip") or row.get("id.orig_h"))
+        protocol = _protocol_for_ports(
+            _integer(row.get("source_port") or row.get("id.orig_port") or row.get("id.orig_p")),
+            _integer(row.get("destination_port") or row.get("id.resp_p")),
+        )
+        name = _text(row.get("query") or row.get("name") or row.get("hostname")).lower().rstrip(".")
+        ts = _number(row.get("timestamp") or row.get("ts"))
+        tid = row.get("trans_id")
+        if protocol and name and ts is not None and tid not in (None, "") and not _is_reply(row):
+            queries[(protocol, tid)].append((ts, name, source))
+
+    events: list[_Event] = []
+    for row in rows:
+        event = _event(row)
+        if event is None:
+            recovered = _recover_reply(row, queries, window)
+            if recovered is not None:
+                events.append(recovered)
+        else:
+            events.append(event)
+    return events
+
+
+def _recover_reply(
+    row: dict[str, Any], queries: dict[tuple[str, Any], list[tuple[float, str, str]]], window: float
+) -> _Event | None:
+    if not _is_reply(row):
+        return None
+    source = _text(row.get("source_ip") or row.get("id.orig_h"))
+    destination = _text(row.get("destination_ip") or row.get("id.resp_h"))
+    source_port = _integer(row.get("source_port") or row.get("id.orig_p"))
+    destination_port = _integer(row.get("destination_port") or row.get("id.resp_p"))
+    protocol = _protocol_for_ports(source_port, destination_port)
+    timestamp = _number(row.get("timestamp") or row.get("ts"))
+    tid = row.get("trans_id")
+    if protocol is None or timestamp is None or tid in (None, ""):
+        return None
+    candidates = [c for c in queries.get((protocol, tid), []) if 0 <= timestamp - c[0] <= window]
+    if not candidates:
+        return None
+    query_ts, name, requester = max(candidates, key=lambda c: c[0])
+    if requester == source:
+        responder = destination
+    elif requester == destination:
+        responder = source
+    else:
+        return None  # neither endpoint sent the query: do not guess
+    if not responder or _is_multicast_or_broadcast(responder):
+        return None
+    return _Event(
+        protocol=protocol, timestamp=timestamp, query=name, source=source, destination=destination,
+        source_port=source_port, destination_port=destination_port, answers=tuple(sorted(_answers(row))),
+        row=row, explicit_response=True, responder=responder, requester=requester,
+    )
 
 
 def _event(row: dict[str, Any]) -> _Event | None:
@@ -230,6 +306,10 @@ def _response_attribution(
     ports = PROTOCOLS[protocol]["ports"]
     if answers and source_port in ports and destination_port not in ports and source:
         return True, source, destination or None
+
+    # Reply sent to a multicast/broadcast group (mDNS): the sender is the responder; the requester is the whole group.
+    if answers and _is_reply(row) and destination and _is_multicast_or_broadcast(destination) and source:
+        return True, source, None
 
     # Conventional transaction-shaped row: requester -> unicast responder. This is
     # safe only when the destination is a real host, not the multicast/broadcast group.

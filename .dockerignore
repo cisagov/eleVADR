@@ -30,6 +30,8 @@ dist/
 build/
 *.egg
 .venv/
+.tools/
+.elevadr-run/
 venv/
 ENV/
 

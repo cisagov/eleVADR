@@ -36,7 +36,11 @@
   "purpose": "False-positive tripwire across the complete 75-detector registry using a four-hour site-like OT simulation.",
   "required_finding_modules": [
     "ics_write_operations",
-    "unexpected_dhcp_server",
-    "rogue_dhcp_static_ot"
-  ]
+    "unexpected_dhcp_server"
+  ],
+  "required_merged_evidence": {
+    "unexpected_dhcp_server": [
+      "rogue_dhcp_static_ot"
+    ]
+  }
 }

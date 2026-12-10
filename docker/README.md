@@ -69,7 +69,7 @@ Requires Docker with Compose v2.
 A corporate CA certificate for image builds is optional. If your network needs one, put the PEM file
 at `docker/backend/certs/corp-ca.crt` for the backend image and `frontend/certs/corp-ca.crt` for the
 frontend image. The files are gitignored. The Dockerfiles copy each `certs/` folder into the build and
-use the certificate for `uv` and `pnpm` installs only when it exists. They do not use `RUN --mount`, so
+use the certificate for `uv` and `npm` installs only when it exists. They do not use `RUN --mount`, so
 the same Dockerfiles also build on ACR Tasks' classic builder, which the AKS pipeline in `elevadr-devops`
 relies on.
 
@@ -109,6 +109,11 @@ variable is passed through `docker-compose.yml`, so the last column says where e
 | `ELEVADR_BOOTSTRAP_ADMIN_PASSWORD` | none | backend | Creates the first admin when the `users` collection is empty. 12 or more characters. | Env file, Compose, AKS |
 | `ELEVADR_BOOTSTRAP_ADMIN_SYNC` | off | backend | Set to `true` to update that admin's password to match `ELEVADR_BOOTSTRAP_ADMIN_PASSWORD` on each start when it differs. Changes made in the app are overwritten on the next restart. | Env file, Compose, AKS |
 | `ELEVADR_ZEEK_COMMAND` | empty | backend | Zeek executable to use instead of searching `PATH`. | Env file, Compose, AKS |
+| `ELEVADR_ALLOWED_HOSTS` | `elevadr-ui,elevadr-backend` in Compose | backend | Host names the backend accepts besides loopback. Requests with any other `Host` get 403. On AKS set it to the Ingress hostname, and probes must send `Host: localhost`. | Env file, Compose, AKS |
+| `ELEVADR_JOB_WORKERS`, `ELEVADR_JOB_QUEUE`, `ELEVADR_MAX_JOBS_PER_USER` | `2`, `8`, `3` | backend | PCAP job pool: jobs running at once, jobs waiting, and jobs per account (0 is unlimited). More workers need more memory. | Env file, Compose |
+| `ELEVADR_MAX_INLINE_ANALYSES` | `2` | backend | How many `/api/v1/detection-analysis` requests run at once. | Env file, Compose |
+| `ELEVADR_ZEEK_RESIDENT_ROWS` | `50000` | backend | Rows of one Zeek log kept in memory before the rest spills to a temporary file. Lower it to save memory. | Env file, Compose |
+| `ELEVADR_ZEEK_MAX_LOG_MB` | `2048` | backend | Zeek stops and the job fails when its logs exceed this size. 0 disables the limit. | Env file, Compose |
 | `ELEVADR_ZEEK_DOCKER_IMAGE` | `zeek/zeek:9.0.0` | backend | Zeek image used when Zeek is not on `PATH` and Docker is available. | Env file |
 | `ELEVADR_EVIDENCE_TTL_SECONDS` | `7200` | backend | How long cached Zeek evidence is kept. | Env file |
 | `ELEVADR_FINISHED_JOB_TTL_SECONDS` | `300` | backend | How long finished analysis jobs stay listed. | Env file |
@@ -129,6 +134,9 @@ There are two separate accounts:
 MongoDB 8.0 Community Edition is the application database in development, staging and any
 other deployed environment. The image is built from `mongodb/Dockerfile` and configured
 by `mongodb/mongod.conf`. Both are baked into the image, so every environment runs the same configuration.
+`docker-compose.yml` and `docker-compose.mongodb.yml` (the MongoDB-only file that `elevadr.sh` uses on Linux)
+both build this image with the same security settings. They share the container name `elevadr-mongodb` and
+the `elevadr-mongodb-data` volume, so run only one of them at a time.
 
 The only client of this database today is `backend` (service `backend` in
 `docker-compose.yml`). With `ELEVADR_AUTH_ENABLED=false` the backend never connects to it.

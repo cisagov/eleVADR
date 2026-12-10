@@ -1,0 +1,168 @@
+---
+name: ci
+
+# Required checks for every change: backend tests, frontend checks, and a
+# secret scan. The long Zeek-backed regression gate (run_regression_tests.bat)
+# needs Docker/Zeek and is not run here.
+
+on: # yamllint disable-line rule:truthy
+  merge_group:
+    types:
+      - checks_requested
+  pull_request:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Set a default shell for any run steps. The `-Eueo pipefail` sets errtrace,
+# nounset, errexit, and pipefail. The `-x` will print all commands as they are
+# run.
+defaults:
+  run:
+    shell: bash -Eueo pipefail -x {0}
+
+env:
+  NODE_VERSION: "22"
+  GITLEAKS_VERSION: 8.30.1
+  # SHA-256 of gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  backend:
+    name: Backend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Windows is the shipped platform but this job has not been proven there
+    # yet, so it reports without blocking merges. Remove `experimental` once
+    # it has been green for a while.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            experimental: false
+          - os: windows-latest
+            experimental: true
+    steps:
+      - name: Apply standard cisagov job preamble
+        if: runner.os == 'Linux'
+        uses: cisagov/action-job-preamble@v1
+        with:
+          monitor_permissions: "false"
+          permissions_monitoring_config: ${{ vars.ACTIONS_PERMISSIONS_CONFIG }}
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements-platform.lock.txt
+            backend/requirements-dev.txt
+
+      # Several backend tests shell out to Node and need the frontend's
+      # TypeScript compiler.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend
+
+      - name: Install backend dependencies (pinned and hash-verified)
+        run: |
+          python -m pip install --require-hashes -r backend/requirements-platform.lock.txt
+          python -m pip install -r backend/requirements-dev.txt
+
+      - name: Check the dependency lock
+        run: python freeze_platform_requirements.py --check --require-hashes
+
+      - name: Validate text encoding
+        run: python validate_text_encoding.py
+
+      - name: Run backend tests
+        env:
+          NODE_PATH: ${{ github.workspace }}/frontend/node_modules
+        run: python -m pytest backend/tests -q
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply standard cisagov job preamble
+        uses: cisagov/action-job-preamble@v1
+        with:
+          monitor_permissions: "false"
+          permissions_monitoring_config: ${{ vars.ACTIONS_PERMISSIONS_CONFIG }}
+      - uses: actions/checkout@v7
+
+      - name: Reject a second package manager lockfile
+        run: |
+          found="$(find frontend -maxdepth 1 \
+            \( -name pnpm-lock.yaml -o -name pnpm-workspace.yaml -o -name yarn.lock \) -print)"
+          if [ -n "$found" ]; then
+            echo "::error::npm and package-lock.json are the only supported installer. Remove: $found"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: ./frontend
+        # `npm ci` fails if package.json and package-lock.json disagree.
+        run: npm ci
+
+      - name: Lint
+        working-directory: ./frontend
+        run: npm run lint
+      - name: Type check
+        working-directory: ./frontend
+        run: npm run type-check
+      - name: Unit tests
+        working-directory: ./frontend
+        run: npm test
+      - name: Production build
+        working-directory: ./frontend
+        run: npm run build
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply standard cisagov job preamble
+        uses: cisagov/action-job-preamble@v1
+        with:
+          monitor_permissions: "false"
+          permissions_monitoring_config: ${{ vars.ACTIONS_PERMISSIONS_CONFIG }}
+      - uses: actions/checkout@v7
+        with:
+          # Scan the full history, not just the tip.
+          fetch-depth: 0
+
+      # The binary is downloaded directly (the gitleaks GitHub Action needs a
+      # paid license for organization repositories) and verified against a
+      # pinned checksum.
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" gitleaks
+
+      - name: Scan git history
+        run: >-
+          "${RUNNER_TEMP}/gitleaks" git --config .gitleaks.toml
+          --redact --no-banner --verbose .

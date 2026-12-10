@@ -20,6 +20,9 @@ def main() -> int:
     if not found:
         out.append("ELEVADR_AUTH_ENABLED=true")
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    from backend.fs_permissions import restrict_to_owner
+
+    restrict_to_owner(path)
     print("Authentication enabled in .elevadr-platform.env")
     return 0
 

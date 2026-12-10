@@ -22,6 +22,7 @@ import {
   normalizeProfile,
   readiness,
   saveProfile,
+  withoutScannerEntries,
 } from "./profile";
 import {
   AssetRecord,
@@ -56,7 +57,14 @@ import {
   segmentsFromCsv,
   segmentsToCsv,
 } from "./csv";
-import { firstIssueFor, validateProfile } from "./validation";
+import {
+  firstIssueFor,
+  groupIssues,
+  pairMatchesFilter,
+  pairsInView,
+  validateProfile,
+} from "./validation";
+import type { PairFilter } from "./validation";
 import { ADVANCED_POLICY_SCHEMAS } from "./advancedPolicySchema";
 
 type TabId =
@@ -71,6 +79,20 @@ type TabId =
   | "ignoredHosts"
   | "externalDestinations"
   | "advanced";
+
+/** Where each readiness item is fixed, in the dialog's own tab names, and what to do there. */
+export const READINESS_TARGETS: Record<string, { tab: TabId; where: string; how: string }> = {
+  capture: { tab: "captureScope", where: "Capture Scope", how: "Answer the three questions about what your sensor sees." },
+  segments: { tab: "segments", where: "Network Segments", how: "Add your networks (for example OT, IT, DMZ) as address ranges." },
+  assets: { tab: "assets", where: "Asset Inventory", how: "Add the devices you know about, and mark which are OT." },
+  purdue: { tab: "segments", where: "Network Segments", how: "Set the Purdue level on each segment." },
+  dns: { tab: "infrastructure", where: "Trusted Infrastructure", how: "Add your DNS servers with kind DNS." },
+  ntp: { tab: "infrastructure", where: "Trusted Infrastructure", how: "Add your NTP servers with kind NTP." },
+  dhcp: { tab: "infrastructure", where: "Trusted Infrastructure", how: "Add your DHCP servers, or mark static segments under Network Segments." },
+  ipv6: { tab: "captureScope", where: "Capture Scope", how: "Say whether your OT network is IPv4 only." },
+  pairs: { tab: "communications", where: "Observed Communications", how: "Add expected communications, or an exception under Segment Exceptions." },
+  control: { tab: "controlActions", where: "Control Authorization", how: "Add who may send write or program commands. Skip if you do not run control protocols." },
+};
 
 type CsvKind = Exclude<TabId, "overview">;
 type ModalState =
@@ -374,6 +396,10 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
   >("kind");
   const [infraPage, setInfraPage] = useState(1);
   const [pairQuery, setPairQuery] = useState("");
+  const [pairFilter, setPairFilter] = useState<PairFilter>("all");
+  // Rows listed by the current filter/search. Fixed when the filter is chosen, so a row you are editing does not
+  // vanish the moment the edit stops it matching (for example clearing an invalid port to type a new one).
+  const [pairPinned, setPairPinned] = useState<Set<string> | null>(null);
   const [pairSort, setPairSort] = useState<
     | "sourceIp"
     | "destinationIp"
@@ -453,6 +479,7 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
   const dirty = clean !== "" && signature(profile) !== clean;
   const issues = useMemo(() => validateProfile(profile), [profile]);
   const errors = issues.filter((x) => x.severity === "error");
+  const errorGroups = useMemo(() => groupIssues(errors), [errors]);
   const readinessItems = useMemo(() => readiness(profile), [profile]);
   const moduleItems = useMemo(() => moduleReadiness(profile), [profile]);
   const moduleCanRun = moduleItems.filter((x) => x.canRun).length;
@@ -1038,17 +1065,7 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
     setTimeout(() => csvInput.current?.click(), 0);
   };
   const clearScanned = () => {
-    setProfile({
-      ...profile,
-      segments: profile.segments.filter((x) => x.source !== "zeek"),
-      assets: profile.assets.filter((x) => x.source !== "zeek"),
-      infrastructure: profile.infrastructure.filter((x) => x.source !== "zeek"),
-      communicationPairs: profile.communicationPairs.filter(
-        (x) => x.source !== "zeek",
-      ),
-      scan: { filesScanned: 0, recordsParsed: 0, logTypes: {}, warnings: [] },
-      updatedAt: new Date().toISOString(),
-    });
+    setProfile(withoutScannerEntries(profile));
     setStatus(
       "Scanner-derived entries cleared. User-edited entries were kept.",
     );
@@ -1092,17 +1109,22 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
       .sort((a, b) => sortText(a[infraSort], b[infraSort]));
   }, [profile.infrastructure, infraQuery, infraSort]);
   const pairRows = useMemo(() => {
-    const q = pairQuery.trim().toLowerCase();
     return [...profile.communicationPairs]
-      .filter(
-        (x) =>
-          !q ||
-          `${x.sourceIp} ${x.destinationIp} ${x.protocol || ""} ${x.destinationPort ?? ""} ${x.service || ""}`
-            .toLowerCase()
-            .includes(q),
-      )
+      .filter((x) => !pairPinned || pairPinned.has(x.id))
       .sort((a, b) => sortText(a[pairSort], b[pairSort]));
-  }, [profile.communicationPairs, pairQuery, pairSort]);
+  }, [profile.communicationPairs, pairSort, pairPinned]);
+  const applyPairView = (filter: PairFilter, query: string) => {
+    setPairFilter(filter);
+    setPairQuery(query);
+    setPairPinned(pairsInView(profile.communicationPairs, filter, query, issues));
+  };
+  const pairFilterCounts = useMemo(() => {
+    const counts: Record<PairFilter, number> = { all: profile.communicationPairs.length, "no-port": 0, "bad-port": 0, "no-protocol": 0, "no-service": 0, invalid: 0, duplicate: 0 };
+    for (const pair of profile.communicationPairs)
+      for (const key of ["no-port", "bad-port", "no-protocol", "no-service", "invalid", "duplicate"] as const)
+        if (pairMatchesFilter(pair, key, issues)) counts[key] += 1;
+    return counts;
+  }, [profile.communicationPairs, issues]);
   const segmentPairRows = useMemo(() => {
     const q = segmentPairQuery.trim().toLowerCase();
     return [...profile.allowedSegmentPairs]
@@ -1165,7 +1187,13 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
   useEffect(() => setSegmentPage(1), [segmentQuery, segmentSort]);
   useEffect(() => setAssetPage(1), [assetQuery, assetSort]);
   useEffect(() => setInfraPage(1), [infraQuery, infraSort]);
-  useEffect(() => setPairPage(1), [pairQuery, pairSort]);
+  useEffect(() => setPairPage(1), [pairQuery, pairSort, pairFilter]);
+  // A different profile has different rows, so start from the full list.
+  useEffect(() => {
+    setPairFilter("all");
+    setPairQuery("");
+    setPairPinned(null);
+  }, [profile.id]);
   useEffect(() => setSegmentPairPage(1), [segmentPairQuery, segmentPairSort]);
   useEffect(() => setControlPage(1), [controlQuery, controlSort]);
   useEffect(() => setIgnoredHostPage(1), [ignoredHostQuery, ignoredHostSort]);
@@ -1181,6 +1209,44 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
     const message = firstIssueFor(issues, path);
     return message ? <span className="field-error">{message}</span> : null;
   };
+  const renderIssueGroups = (groups: ReturnType<typeof groupIssues>) => (
+    <ul className="issue-group-list">
+      {groups.map((group, index) => (
+        <li key={`${group.tab}-${group.message}-${index}`}>
+          <strong>{group.severity === "error" ? "Error" : "Note"}:</strong>{" "}
+          {group.items.length > 1 ? `${group.items.length} entries: ` : ""}
+          {group.message}
+          {group.items.length > 0 && (
+            <ul>
+              {group.items.slice(0, 6).map((text) => (
+                <li key={text}>{text}</li>
+              ))}
+              {group.items.length > 6 && (
+                <li>
+                  …and {group.items.length - 6} more in {group.tabLabel}
+                </li>
+              )}
+            </ul>
+          )}
+          {group.tab && (
+            <button
+              type="button"
+              className="wizard-goto"
+              onClick={() => {
+                setModal(null);
+                setTab(group.tab as TabId);
+                // land on exactly the entries that have the problem
+                if (group.pairFilter) applyPairView(group.pairFilter, "");
+              }}
+            >
+              Go to {group.tabLabel}
+              {group.pairFilter ? " (filtered to these entries)" : ""}
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
   const tableTools = (
     kind: CsvKind,
     exporter: () => void,
@@ -1298,7 +1364,9 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
             onClick={openCompleteContext}
           >
             Complete Context
-            {missingReadiness.length ? ` (${missingReadiness.length})` : ""}
+            {missingReadiness.length + errorGroups.length
+              ? ` (${missingReadiness.length + errorGroups.length})`
+              : ""}
           </button>
           <input
             ref={jsonInput}
@@ -1332,11 +1400,11 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
               {errors.length
                 ? "Context needs correction"
                 : missingReadiness.length
-                  ? `${missingReadiness.length} recommended context item${missingReadiness.length === 1 ? "" : "s"} incomplete`
+                  ? `${missingReadiness.length} optional context item${missingReadiness.length === 1 ? "" : "s"} not filled in`
                   : "Ready for analysis"}
             </strong>
             <span>
-              {completionPercent}% context complete · {profile.assets.length}{" "}
+              {completionPercent}% of optional context filled in · {profile.assets.length}{" "}
               assets · {profile.segments.length} segments ·{" "}
               {profile.infrastructure.length} trusted infrastructure entries ·{" "}
               {profile.authorizedControlActions.length} control authorizations
@@ -1412,15 +1480,15 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                       />
                     </div>
                     <p>
-                      Explicitly describe assumptions that packet logs cannot
-                      prove. Enable an assumption only when it is true for the
-                      monitored scope.
+                      Tell eleVADR what your capture point can see. A packet
+                      capture cannot prove these things on its own. Tick a box
+                      only if it is definitely true. An unticked box means
+                      "not stated": nothing is assumed, and the detectors it
+                      affects stay conservative.
                     </p>
                     <p className="context-guidance-note">
-                      <strong>Detector impact:</strong> these settings authorize
-                      stronger interpretations such as public-to-public or
-                      IPv6-in-OT findings; leaving them unknown is safer than
-                      guessing.
+                      <strong>All three are optional.</strong> You can run an
+                      analysis without ticking any of them.
                     </p>
                   </div>
                 </div>
@@ -1439,10 +1507,11 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                       }
                     />
                     <span>
-                      <strong>Internal ICS/OT traffic only expected</strong>
+                      <strong>My capture should contain only internal OT traffic</strong>
                       <small>
-                        Required before Public-to-Public Traffic can treat
-                        public-to-public flows as anomalous.
+                        If ticked, traffic between two Internet (public)
+                        addresses in the capture is reported as unexpected.
+                        If unticked, that traffic is not reported.
                       </small>
                     </span>
                   </label>
@@ -1460,10 +1529,11 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                       }
                     />
                     <span>
-                      <strong>Dedicated OT/ICS sensor</strong>
+                      <strong>My sensor watches only the OT network</strong>
                       <small>
-                        The capture point is intended to monitor only the OT/ICS
-                        environment.
+                        Tick if the capture point is on the OT side only and
+                        sees no ordinary office (IT) traffic. This lets
+                        detectors treat what they see as OT traffic.
                       </small>
                     </span>
                   </label>
@@ -1481,11 +1551,12 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                       }
                     />
                     <span>
-                      <strong>IPv4-only OT scope expected</strong>
+                      <strong>My OT network uses IPv4 only</strong>
                       <small>
-                        Enables IPv6-in-OT policy evaluation for the monitored
-                        scope. Segment-level IPv4-only settings can also be
-                        used.
+                        If ticked, any IPv6 traffic in the OT network is
+                        reported as unexpected. Leave unticked if you use or
+                        are unsure about IPv6. You can instead mark individual
+                        segments as IPv4 only under Network Segments.
                       </small>
                     </span>
                   </label>
@@ -2145,12 +2216,13 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                   </div>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const id = crypto.randomUUID();
                       patch({
                         communicationPairs: [
                           ...profile.communicationPairs,
                           {
-                            id: crypto.randomUUID(),
+                            id,
                             sourceIp: "",
                             destinationIp: "",
                             protocol: "tcp",
@@ -2158,8 +2230,10 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                             ...emptyProvenance(),
                           },
                         ],
-                      })
-                    }
+                      });
+                      // keep the new row visible while a filter or search is active
+                      setPairPinned((prior) => (prior ? new Set(prior).add(id) : prior));
+                    }}
                   >
                     Add Pair
                   </button>
@@ -2176,8 +2250,21 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                       aria-label="Search communications"
                       placeholder="Search communications…"
                       value={pairQuery}
-                      onChange={(e) => setPairQuery(e.target.value)}
+                      onChange={(e) => applyPairView(pairFilter, e.target.value)}
                     />
+                    <select
+                      aria-label="Show communications"
+                      value={pairFilter}
+                      onChange={(e) => applyPairView(e.target.value as PairFilter, pairQuery)}
+                    >
+                      <option value="all">Show: all ({pairFilterCounts.all})</option>
+                      <option value="no-port">Show: missing port ({pairFilterCounts["no-port"]})</option>
+                      <option value="bad-port">Show: invalid port, e.g. 0 ({pairFilterCounts["bad-port"]})</option>
+                      <option value="no-protocol">Show: missing protocol ({pairFilterCounts["no-protocol"]})</option>
+                      <option value="no-service">Show: missing service ({pairFilterCounts["no-service"]})</option>
+                      <option value="invalid">Show: invalid value ({pairFilterCounts.invalid})</option>
+                      <option value="duplicate">Show: duplicates ({pairFilterCounts.duplicate})</option>
+                    </select>
                     <select
                       aria-label="Sort communications"
                       value={pairSort}
@@ -2247,6 +2334,9 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                                 `pairs.${x.id}.destinationPort`,
                               )}
                               type="number"
+                              min={1}
+                              max={65535}
+                              step={1}
                               value={x.destinationPort ?? ""}
                               onChange={(e) =>
                                 updatePair(x.id, {
@@ -2303,6 +2393,26 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                     </tbody>
                   </table>
                 </div>
+                {pairFilter !== "all" || pairQuery.trim() ? (
+                  <p className="table-filter-note" role="status">
+                    Showing {pairRows.length} of {profile.communicationPairs.length} communications. Rows you edit stay
+                    listed until you change the filter or refresh.{" "}
+                    <button
+                      type="button"
+                      className="wizard-goto"
+                      onClick={() => applyPairView(pairFilter, pairQuery)}
+                    >
+                      Refresh list
+                    </button>
+                    <button
+                      type="button"
+                      className="wizard-goto"
+                      onClick={() => applyPairView("all", "")}
+                    >
+                      Show all
+                    </button>
+                  </p>
+                ) : null}
                 {pager(pairPage, setPairPage, pairRows.length)}
               </>
             )}
@@ -3178,26 +3288,56 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                   <h3>Context completion</h3>
                   <div className="wizard-summary">
                     <strong>{completionPercent}%</strong>
-                    <span>of readiness categories currently satisfied</span>
+                    <span>of the optional context items you have filled in</span>
                   </div>
                   <p>
-                    Zeek has already populated observable facts. This workflow
-                    focuses on context that still needs classification,
-                    site-policy answers, or authorization review.
+                    Nothing here is required to run an analysis. Each item
+                    below lets specific detectors make stronger conclusions. If
+                    an item does not apply to your network (for example,
+                    control authorization when you run no control protocols),
+                    skip it. Click an item to go to the tab where you add it.
                   </p>
+                  {errorGroups.length > 0 && (
+                    <div className="wizard-problems">
+                      <h4>
+                        Fix these first: {errors.length} entr
+                        {errors.length === 1 ? "y has" : "ies have"} an invalid
+                        value and the profile cannot be saved until they are
+                        corrected
+                      </h4>
+                      {renderIssueGroups(errorGroups)}
+                    </div>
+                  )}
                   {missingReadiness.length ? (
                     <ul className="wizard-missing-list">
-                      {missingReadiness.map((item) => (
-                        <li key={item.id}>
-                          <strong>{item.label}</strong>
-                          <span>{item.detail}</span>
-                        </li>
-                      ))}
+                      {missingReadiness.map((item) => {
+                        const target = READINESS_TARGETS[item.id];
+                        return (
+                          <li key={item.id}>
+                            <strong>{item.label}</strong>
+                            <span>{item.detail}</span>
+                            {target && (
+                              <span className="wizard-missing-where">
+                                Add it in <em>{target.where}</em>: {target.how}{" "}
+                                <button
+                                  type="button"
+                                  className="wizard-goto"
+                                  onClick={() => {
+                                    setModal(null);
+                                    setTab(target.tab);
+                                  }}
+                                >
+                                  Go to {target.where}
+                                </button>
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   ) : (
                     <div className="wizard-good">
-                      All general readiness categories currently have the
-                      required context.
+                      Every optional context item has been filled in.
                     </div>
                   )}
                   <div className="wizard-scan-facts">
@@ -3387,9 +3527,11 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                     <ContextBadge kind="policy" />
                   </div>
                   <p>
-                    These are site-policy questions that traffic alone cannot
-                    prove. Infrastructure discovered in Zeek is already active
-                    in the profile.
+                    These are the same three optional questions as the Capture
+                    Scope tab, and your answers are shared with it. Traffic
+                    alone cannot prove them. Leave a box unticked if you are
+                    not sure: nothing is assumed. Infrastructure discovered in
+                    Zeek is already active in the profile.
                   </p>
                   <div className="wizard-question-list">
                     <label>
@@ -3406,13 +3548,10 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                         }
                       />
                       <span>
-                        <strong>
-                          Internal ICS/OT traffic only is expected in this
-                          capture
-                        </strong>
+                        <strong>My capture should contain only internal OT traffic</strong>
                         <small>
-                          Required before public-to-public traffic can be
-                          treated as anomalous.
+                          If ticked, traffic between two Internet (public)
+                          addresses in the capture is reported as unexpected.
                         </small>
                       </span>
                     </label>
@@ -3430,10 +3569,10 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                         }
                       />
                       <span>
-                        <strong>This is a dedicated OT/ICS sensor</strong>
+                        <strong>My sensor watches only the OT network</strong>
                         <small>
-                          Helps establish that OT-focused assumptions apply to
-                          the monitored scope.
+                          Tick if the capture point sees no ordinary office (IT)
+                          traffic.
                         </small>
                       </span>
                     </label>
@@ -3451,11 +3590,10 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                         }
                       />
                       <span>
-                        <strong>
-                          IPv4-only behavior is expected for this OT scope
-                        </strong>
+                        <strong>My OT network uses IPv4 only</strong>
                         <small>
-                          Enables IPv6-in-OT detection where appropriate.
+                          If ticked, any IPv6 traffic in the OT network is
+                          reported as unexpected.
                         </small>
                       </span>
                     </label>
@@ -3605,9 +3743,9 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
                   <div className="wizard-finish-summary">
                     <strong>{missingReadiness.length}</strong>
                     <span>
-                      general readiness item(s) still need attention. Finish
-                      returns to the profile editor. Use Complete Context again
-                      at any time to review remaining recommendations.
+                      optional item(s) not yet filled in. Finish returns to the
+                      profile editor, where each tab holds one of these items.
+                      Skip any that do not apply to your network.
                     </span>
                   </div>
                 </div>
@@ -3666,14 +3804,7 @@ const DetectionConfiguration: React.FC<Props> = ({ open, onClose }) => {
             actions={<button onClick={() => setModal(null)}>Close</button>}
           >
             <p>{modal.message}</p>
-            <ul className="modal-issue-list">
-              {modal.issues.map((x, i) => (
-                <li key={`${x.path}-${i}`}>
-                  <strong>{x.severity === "error" ? "Error" : "Note"}:</strong>{" "}
-                  {x.message}
-                </li>
-              ))}
-            </ul>
+            {renderIssueGroups(groupIssues(modal.issues))}
           </Modal>
         )}
 

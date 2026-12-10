@@ -31,7 +31,7 @@ def _literal(node: ast.AST | None, env: dict[str, Any]) -> Any:
         return None
     try:
         return ast.literal_eval(node)
-    except Exception:
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         if isinstance(node, ast.Name):
             return env.get(node.id)
     return None
@@ -211,7 +211,7 @@ def _constant_environment(source: str) -> dict[str, Any]:
             continue
         try:
             env[node.targets[0].id] = ast.literal_eval(node.value)
-        except Exception:
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
             pass
     return env
 
@@ -222,7 +222,7 @@ def _resolve_token(token: str, env: dict[str, Any]) -> float | None:
         return float(env[token])
     try:
         value = ast.literal_eval(token)
-    except Exception:
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return None
     return float(value) if isinstance(value, (int, float)) else None
 

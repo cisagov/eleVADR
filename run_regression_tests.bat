@@ -12,6 +12,19 @@ echo ============================================================
 if "%ELEVADR_ALLOW_MISSING_FROZEN%"=="1" echo NOTE: ELEVADR_ALLOW_MISSING_FROZEN=1, missing frozen captures will be waived.
 echo.
 
+rem Several backend tests and step 23 run Node scripts that need the frontend TypeScript compiler.
+where node >nul 2>&1
+if errorlevel 1 (
+  echo ERROR: Node.js was not found on PATH. Install Node 22.22.3 or newer within the Node 22 line.
+  goto :fail
+)
+if not exist "%ROOT%frontend\node_modules\typescript\package.json" (
+  echo ERROR: Frontend dependencies are missing or incomplete: frontend\node_modules\typescript was not found.
+  echo        Run first_run_elevadr.bat, or run npm ci inside the frontend folder.
+  echo        If frontend\node_modules already exists, delete it first. Keep the repo outside OneDrive.
+  goto :fail
+)
+
 echo [0/26] Ensuring generated regression fixtures exist
 python -m backend.regression.ensure_fixtures
 echo.
@@ -26,8 +39,9 @@ python -m pytest backend\tests
 if errorlevel 1 goto :fail
 
 echo.
-echo [3/26] Live PCAP regression pack ^(legacy 60-detector baseline^)
-python -m backend.regression.runner --mode live
+echo [3/26] Legacy 60-detector manifests vs saved reference reports ^(no Zeek^)
+echo Datasets 01-03 originals are unrecoverable. Live Zeek coverage moved to Datasets 21-23 below.
+python -m backend.regression.runner --mode fixture
 if errorlevel 1 goto :fail
 
 echo.
@@ -122,6 +136,12 @@ if errorlevel 1 goto :fail
 echo.
 echo [22/26] Dataset 19 four-hour site-like OT false-positive tripwire
 python -m backend.regression.dataset19_runner
+if errorlevel 1 goto :fail
+python -m backend.regression.dataset21_runner
+if errorlevel 1 goto :fail
+python -m backend.regression.dataset22_runner
+if errorlevel 1 goto :fail
+python -m backend.regression.dataset23_runner
 if errorlevel 1 goto :fail
 
 echo.

@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 from backend.auth.audit_store import MongoAuditStore, sanitize_metadata
 
 class Cursor(list):

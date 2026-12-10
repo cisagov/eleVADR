@@ -145,10 +145,20 @@ repos:
         pass_filenames: false
         files: ^(frontend|backend|docs|sample_data)/
 
+      - id: ruff
+        name: Ruff (Python lint)
+        entry: ruff check
+        language: python
+        additional_dependencies:
+          - ruff==0.8.6
+        types:
+          - python
+        exclude: ^backend/vendor/
+
       - id: eslint
         name: ESLint
         files: frontend/
-        entry: pnpm --dir frontend run lint
+        entry: npm --prefix frontend run lint
         language: system
         types_or:
           - ts
@@ -157,6 +167,6 @@ repos:
       - id: typescript-check
         name: TypeScript Check
         files: frontend/
-        entry: pnpm --dir frontend run type-check
+        entry: npm --prefix frontend run type-check
         language: system
         pass_filenames: false

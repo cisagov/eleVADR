@@ -1,3 +1,9 @@
+import {
+  initProfileStore,
+  readProfiles,
+  storeMode,
+  writeProfiles,
+} from "./profileStore";
 import { DEFAULT_ENABLED_MODULES } from "./moduleCatalog";
 import {
   DetectionConfigurationProfile,
@@ -132,9 +138,10 @@ export function migrateProfile(value: unknown): {
       raw.captureScope && typeof raw.captureScope === "object"
         ? { ...empty.captureScope, ...(raw.captureScope as object) }
         : empty.captureScope,
-    segments: objectArray(raw.segments).map((x) =>
-      stripLegacyFlags(x),
-    ) as unknown as DetectionConfigurationProfile["segments"],
+    segments: objectArray(raw.segments).map((x) => ({
+      ...stripLegacyFlags(x),
+      vlanId: cleanVlan(x.vlanId),
+    })) as unknown as DetectionConfigurationProfile["segments"],
     assets: objectArray(raw.assets).map((x) => ({
       ...stripLegacyFlags(x),
       macAddresses: stringArray(
@@ -148,9 +155,10 @@ export function migrateProfile(value: unknown): {
     infrastructure: objectArray(raw.infrastructure).map((x) =>
       stripLegacyFlags(x),
     ) as unknown as DetectionConfigurationProfile["infrastructure"],
-    communicationPairs: objectArray(raw.communicationPairs).map((x) =>
-      stripLegacyFlags(x),
-    ) as unknown as DetectionConfigurationProfile["communicationPairs"],
+    communicationPairs: objectArray(raw.communicationPairs).map((x) => ({
+      ...stripLegacyFlags(x),
+      destinationPort: cleanPort(x.destinationPort, x.protocol, x.service),
+    })) as unknown as DetectionConfigurationProfile["communicationPairs"],
     allowedHosts: stringArray(raw.allowedHosts),
     allowedSegmentPairs: objectArray(raw.allowedSegmentPairs).map((x) => ({
       id: typeof x.id === "string" && x.id ? x.id : crypto.randomUUID(),
@@ -203,6 +211,42 @@ export function migrateProfile(value: unknown): {
   };
 }
 
+/**
+ * A saved profile can carry a blank VLAN as null, "" or NaN instead of leaving it out. Those mean "no VLAN",
+ * not "invalid VLAN". Numeric strings become numbers. Anything else is kept so validation can report it.
+ */
+export function cleanVlan(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "" || text === "-") return undefined;
+    const parsed = Number(text);
+    return Number.isNaN(parsed) ? (value as unknown as number) : parsed;
+  }
+  if (typeof value === "number" && Number.isNaN(value)) return undefined;
+  return value as number;
+}
+
+/**
+ * A saved communication can carry a blank port as null, "" or NaN, and Zeek reported ICMP with a port of 0 even
+ * though ICMP has no ports. Those mean "no port", not "invalid port". A real port 0 on TCP or UDP is kept so
+ * validation can report it.
+ */
+export function cleanPort(value: unknown, protocol?: unknown, service?: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "" || text === "-") return undefined;
+    const parsed = Number(text);
+    if (Number.isNaN(parsed)) return value as unknown as number;
+    value = parsed;
+  }
+  if (typeof value === "number" && Number.isNaN(value)) return undefined;
+  const name = String(protocol || service || "").trim().toLowerCase();
+  if (value === 0 && /^(icmp|icmp6|icmpv6|ipv6-icmp)$/.test(name)) return undefined;
+  return value as number;
+}
+
 export function normalizeProfile(
   profile: DetectionConfigurationProfile,
 ): DetectionConfigurationProfile {
@@ -210,6 +254,12 @@ export function normalizeProfile(
 }
 
 function readStored(key: string): DetectionConfigurationProfile[] {
+  // Saved Contexts live in IndexedDB when available; the small legacy keys always come from local storage.
+  if (key === STORAGE_KEY && storeMode() === "indexeddb") return readProfiles<DetectionConfigurationProfile>();
+  return readStoredLocal(key);
+}
+
+function readStoredLocal(key: string): DetectionConfigurationProfile[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(key) || "[]");
     if (!Array.isArray(parsed)) return [];
@@ -221,7 +271,28 @@ function readStored(key: string): DetectionConfigurationProfile[] {
   }
 }
 function writeStored(profiles: DetectionConfigurationProfile[]): void {
+  if (storeMode() === "indexeddb") {
+    writeProfiles(profiles);
+    return;
+  }
   localStorage.setItem(STORAGE_KEY, JSON.stringify(profiles));
+}
+
+/**
+ * Loads saved Contexts from IndexedDB, moving any still in local storage across first. Call once, before the app first
+ * renders. Resolves to the storage in use; if IndexedDB is unavailable the app keeps using local storage.
+ */
+export function initProfileStorage(): Promise<"indexeddb" | "localstorage"> {
+  return initProfileStore<DetectionConfigurationProfile>({
+    migrate: (raw) => migrateProfile(raw).profile,
+    fromLocalStorage: () => readStoredLocal(STORAGE_KEY),
+    clearLocalStorageCopy: () => localStorage.removeItem(STORAGE_KEY),
+  });
+}
+
+/** Where saved Contexts are kept right now. */
+export function profileStorageMode(): "indexeddb" | "localstorage" {
+  return storeMode();
 }
 
 function dedupeStoredProfiles(
@@ -379,6 +450,215 @@ export function saveProfile(
   localStorage.setItem(ACTIVE_KEY, next.id);
   return next;
 }
+/** Browsers allow about 5 million characters of local storage per site, shared by every saved Context. */
+export const STORAGE_LIMIT_CHARS = 5_000_000;
+
+/**
+ * The size at which to start warning. In local storage this is a hard limit; in IndexedDB the real limit is far
+ * larger (set by free disk space), so this is only the point where very large Contexts start to slow the app down.
+ */
+export function storageLimitChars(): number {
+  return storeMode() === "indexeddb" ? 100_000_000 : STORAGE_LIMIT_CHARS;
+}
+
+export interface StorageUsage {
+  usedChars: number;
+  limitChars: number;
+  profiles: Array<{ id: string; name: string; chars: number }>;
+}
+
+/** How much of the shared browser storage each saved Context uses, largest first. */
+export function storageUsage(): StorageUsage {
+  if (storeMode() === "indexeddb") return indexedDbUsage();
+  const profiles: StorageUsage["profiles"] = [];
+  let usedChars = 0;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY) || "[]";
+    usedChars = raw.length;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed))
+      for (const item of parsed as Array<Record<string, unknown>>)
+        profiles.push({
+          id: String(item?.id ?? ""),
+          name: String(item?.name ?? "(unnamed)"),
+          chars: JSON.stringify(item).length,
+        });
+  } catch {
+    /* unreadable storage: report what we know */
+  }
+  profiles.sort((a, b) => b.chars - a.chars);
+  return { usedChars, limitChars: STORAGE_LIMIT_CHARS, profiles };
+}
+
+const sizeCache = new WeakMap<object, number>();
+function indexedDbUsage(): StorageUsage {
+  const profiles = readProfiles<DetectionConfigurationProfile>().map((profile) => {
+    let chars = sizeCache.get(profile);
+    if (chars === undefined) {
+      chars = JSON.stringify(profile).length; // measured once per saved version of a Context
+      sizeCache.set(profile, chars);
+    }
+    return { id: profile.id, name: profile.name || "(unnamed)", chars };
+  });
+  profiles.sort((a, b) => b.chars - a.chars);
+  return { usedChars: profiles.reduce((sum, p) => sum + p.chars, 0), limitChars: storageLimitChars(), profiles };
+}
+
+const mb = (chars: number) => `${(chars / 1_000_000).toFixed(1)} MB`;
+
+/** A plain-language account of what is using browser storage, for error messages. */
+export function describeStorageUsage(usage: StorageUsage = storageUsage()): string {
+  const list = usage.profiles
+    .slice(0, 5)
+    .map((p) => `"${p.name}" ${mb(p.chars)}`)
+    .join(", ");
+  const of = storeMode() === "indexeddb" ? "" : ` of about ${mb(usage.limitChars)}`;
+  return `Saved Contexts use ${mb(usage.usedChars)}${of} of browser storage${list ? ` (${list})` : ""}.`;
+}
+
+/**
+ * Removes entries that still have Zeek as their source: observed segments, hosts, infrastructure and
+ * communications, plus the last-scan summary. Entries you added or edited are kept, as are all policy settings.
+ * Analyzing a capture again brings the observed entries back.
+ */
+export function withoutScannerEntries(
+  profile: DetectionConfigurationProfile,
+): DetectionConfigurationProfile {
+  return {
+    ...profile,
+    segments: profile.segments.filter((x) => x.source !== "zeek"),
+    assets: profile.assets.filter((x) => x.source !== "zeek"),
+    infrastructure: profile.infrastructure.filter((x) => x.source !== "zeek"),
+    communicationPairs: profile.communicationPairs.filter((x) => x.source !== "zeek"),
+    scan: { filesScanned: 0, recordsParsed: 0, logTypes: {}, warnings: [] },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** Strips observed data from one stored Context to free browser storage. Does not change which Context is active. */
+export function removeObservedDataFromStored(
+  profileId: string,
+): { freedChars: number; removed: number } | null {
+  const profiles = migrateLegacyStorage();
+  const index = profiles.findIndex((x) => x.id === profileId);
+  if (index < 0) return null;
+  const before = JSON.stringify(profiles[index]).length;
+  const target = profiles[index];
+  const stripped = withoutScannerEntries(target);
+  profiles[index] = stripped;
+  writeStored(profiles); // smaller than before, so this cannot hit the storage limit
+  const removed =
+    target.segments.length + target.assets.length + target.infrastructure.length + target.communicationPairs.length -
+    (stripped.segments.length + stripped.assets.length + stripped.infrastructure.length + stripped.communicationPairs.length);
+  return { freedChars: before - JSON.stringify(stripped).length, removed };
+}
+
+export function isStorageQuotaError(error: unknown): boolean {
+  const e = error as { name?: string; code?: number } | null;
+  return (
+    !!e &&
+    (e.name === "QuotaExceededError" ||
+      e.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+      e.code === 22 ||
+      e.code === 1014)
+  );
+}
+
+export interface QuotaSaveResult {
+  profile: DetectionConfigurationProfile;
+  /** Set when the Context did not fit in browser storage and some observed entries were left out. */
+  trimmed?: {
+    keptAssets: number;
+    totalAssets: number;
+    keptSegments: number;
+    totalSegments: number;
+    /** Characters of storage used by the other saved Contexts at the time. */
+    otherChars: number;
+  };
+}
+
+/** Rank hosts for keeping when a profile is too large to store: OT first, then those with services, then busiest. */
+function assetPriority(asset: DetectionConfigurationProfile["assets"][number]): number {
+  const text = `${asset.role} ${asset.assetType}`.toLowerCase();
+  const ot = /\bot\b|ics|plc|rtu|hmi|scada/.test(text) ? 1_000_000 : 0;
+  const yours = asset.source === "zeek" ? 0 : 10_000_000; // hosts you added or edited are never the ones dropped
+  return yours + ot + Math.min(asset.services.length, 50) * 1000 + Math.min(asset.observedCount || 0, 999);
+}
+
+function segmentPriority(segment: DetectionConfigurationProfile["segments"][number]): number {
+  // Segments you named or classified are never the ones to drop; observed ones go by OT evidence, then activity.
+  const yours = segment.source === "zeek" ? 0 : 10_000_000;
+  const ot = segment.role === "ot" ? 1_000_000 : 0;
+  return yours + ot + Math.min(segment.observedCount || 0, 999_999);
+}
+
+/**
+ * Saves a profile. Browser storage holds about 5 million characters for all saved Contexts together, so a capture
+ * that touches many hosts can exceed what is left. In that case only the observed entries are reduced to what fits
+ * (OT devices and busiest hosts first; entries you added or edited are always kept) and the result says how many
+ * were left out. Anything other than a storage-size failure is rethrown.
+ */
+export function saveProfileWithinQuota(
+  profile: DetectionConfigurationProfile,
+): QuotaSaveResult {
+  try {
+    return { profile: saveProfile(profile) };
+  } catch (error) {
+    if (!isStorageQuotaError(error)) throw error;
+  }
+  const usage = storageUsage();
+  const otherChars = usage.profiles.filter((p) => p.id !== profile.id).reduce((sum, p) => sum + p.chars, 0);
+  const assets = [...profile.assets].sort((a, b) => assetPriority(b) - assetPriority(a));
+  const segments = [...profile.segments].sort((a, b) => segmentPriority(b) - segmentPriority(a));
+  const yourAssets = assets.filter((a) => a.source !== "zeek").length;
+  const yourSegments = segments.filter((x) => x.source !== "zeek").length;
+  const levels: Array<[number, number]> = [[10000, 2000], [5000, 1000], [2000, 500], [1000, 250], [500, 100], [200, 50], [0, 0]];
+  for (const [assetLimit, segmentLimit] of levels) {
+    const keepAssets = Math.max(Math.min(assetLimit, assets.length), yourAssets);
+    const keepSegments = Math.max(Math.min(segmentLimit, segments.length), yourSegments);
+    if (keepAssets >= assets.length && keepSegments >= segments.length) continue;
+    try {
+      const assetIds = new Set(assets.slice(0, keepAssets).map((x) => x.id));
+      const segmentIds = new Set(segments.slice(0, keepSegments).map((x) => x.id));
+      const saved = saveProfile({
+        ...profile,
+        assets: profile.assets.filter((x) => assetIds.has(x.id)),
+        segments: profile.segments.filter((x) => segmentIds.has(x.id)),
+      });
+      return {
+        profile: saved,
+        trimmed: {
+          keptAssets: saved.assets.length,
+          totalAssets: profile.assets.length,
+          keptSegments: saved.segments.length,
+          totalSegments: profile.segments.length,
+          otherChars,
+        },
+      };
+    } catch (error) {
+      if (!isStorageQuotaError(error)) throw error;
+    }
+  }
+  throw new Error(
+    `Browser storage is full. ${describeStorageUsage(usage)} Delete saved Contexts you no longer need, or remove their observed data, and try again.`,
+  );
+}
+
+/** Plain-language account of a reduced save, for the dialog. */
+export function describeTrim(trimmed: NonNullable<QuotaSaveResult["trimmed"]>): string {
+  const parts: string[] = [];
+  if (trimmed.keptAssets < trimmed.totalAssets)
+    parts.push(`${trimmed.keptAssets.toLocaleString()} of ${trimmed.totalAssets.toLocaleString()} hosts`);
+  if (trimmed.keptSegments < trimmed.totalSegments)
+    parts.push(`${trimmed.keptSegments.toLocaleString()} of ${trimmed.totalSegments.toLocaleString()} subnets`);
+  return (
+    `Saved with ${parts.join(" and ")}: browser storage had room for no more` +
+    `${trimmed.otherChars > 0 ? ` (other saved Contexts use ${mb(trimmed.otherChars)} of about ${mb(STORAGE_LIMIT_CHARS)})` : ""}. ` +
+    "OT devices and the busiest hosts were kept first, and anything you added or edited was kept. " +
+    "Detectors read the capture itself, so analysis is not limited to what was saved."
+  );
+}
+
 export function listProfiles(): DetectionConfigurationProfile[] {
   const profiles = migrateLegacyStorage();
   const deduped = dedupeStoredProfiles(profiles);
@@ -680,7 +960,7 @@ const CONTEXT_REQUIREMENTS: Record<
   public_to_public_traffic: (p) =>
     p.captureScope.internalIcsOnlyExpected
       ? undefined
-      : "Enable 'Internal ICS/OT traffic only expected' in Capture Scope before treating public-to-public traffic as anomalous.",
+      : "Tick 'My capture should contain only internal OT traffic' in Capture Scope before treating public-to-public traffic as anomalous.",
   unknown_rogue_devices: (p) =>
     p.assets.length && p.assets.some((x) => x.ip || x.macAddresses.length)
       ? undefined

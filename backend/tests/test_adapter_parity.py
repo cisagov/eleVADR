@@ -13,40 +13,15 @@ policy compiler into the frontend.
 """
 
 import json
-import os
 from pathlib import Path
-import subprocess
 import unittest
 
 from backend.adapters.detection_context_adapter import compile_detection_context_metadata
 from backend.integration.analysis_request import compile_analysis_request
+from backend.tests.frontend_request import build_frontend_request
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "backend" / "reference" / "contract_profiles"
-FRONTEND_RUNNER = ROOT / "backend" / "integration" / "build_frontend_analysis_request.cjs"
-
-
-def _frontend_node_env() -> dict[str, str]:
-    env = dict(os.environ)
-    frontend_modules = ROOT / "frontend" / "node_modules"
-    existing = env.get("NODE_PATH", "")
-    if frontend_modules.exists():
-        env["NODE_PATH"] = str(frontend_modules) + (os.pathsep + existing if existing else "")
-    else:
-        # CI/container fallback used by the project validation environment.
-        env.setdefault("NODE_PATH", "/opt/nvm/versions/node/v22.16.0/lib/node_modules")
-    return env
-
-
-def build_frontend_request(profile_path: Path) -> dict:
-    completed = subprocess.run(
-        ["node", str(FRONTEND_RUNNER), str(profile_path)],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=_frontend_node_env(),
-    )
-    return json.loads(completed.stdout)
 
 
 class AdapterParityTests(unittest.TestCase):
