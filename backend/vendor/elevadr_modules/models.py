@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -53,7 +54,7 @@ class AnalysisContext:
     weird: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    def log(self, name: str) -> list[dict[str, Any]]:
+    def log(self, name: str) -> Sequence[dict[str, Any]]:
         aliases = {
             "conn": "connections",
             "connections": "connections",
@@ -102,7 +103,8 @@ class AnalysisContext:
         }
         attr = aliases.get(name, name)
         value = getattr(self, attr, None)
-        return value if isinstance(value, list) else []
+        # A list, or a RowStore (a list-like store that keeps a very large log on disk).
+        return value if isinstance(value, Sequence) and not isinstance(value, str | bytes) else []
 
 
 @dataclass(slots=True)

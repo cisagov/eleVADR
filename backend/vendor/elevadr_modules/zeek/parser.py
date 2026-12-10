@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from elevadr_modules.models import AnalysisContext
+from elevadr_modules.zeek.rowstore import RowStore
 
 
 COMMON_FLOW_FIELDS = {
@@ -89,17 +91,23 @@ def load_zeek_directory(path: str | Path) -> AnalysisContext:
     if not root.exists():
         raise FileNotFoundError(root)
 
-    parsed: dict[str, list[dict[str, Any]]] = {}
+    parsed: dict[str, RowStore] = {}
     diagnostics: dict[str, dict[str, Any]] = {}
     for log_name in LOG_NAMES:
         log_path = _find_log(root, log_name)
         if not log_path:
-            parsed[log_name] = []
+            parsed[log_name] = RowStore()
             continue
+        store = RowStore()
+        diagnostic = _base_diagnostic(log_path)
         try:
-            rows, diagnostic = _parse_zeek_log_with_diagnostics(log_path, log_name)
+            # Rows go straight from the file into the store, so a large log never exists in memory as a whole.
+            for row in _iter_zeek_rows(log_path, log_name, diagnostic):
+                store.append(row)
+            diagnostic["rows"] = len(store)
         except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
-            rows = []
+            store.close()
+            store = RowStore()
             diagnostic = {
                 "path": str(log_path),
                 "format": _log_format(log_path),
@@ -109,7 +117,7 @@ def load_zeek_directory(path: str | Path) -> AnalysisContext:
                 "extra_value_rows": 0,
                 "parse_error": f"{type(exc).__name__}: {exc}",
             }
-        parsed[log_name] = rows
+        parsed[log_name] = store.seal()
         diagnostics[log_name] = diagnostic
 
     metadata = _load_metadata(root)
@@ -178,13 +186,20 @@ def parse_zeek_log(path: str | Path, log_name: str | None = None) -> list[dict[s
 def _parse_zeek_log_with_diagnostics(
     path: Path, log_name: str | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    if path.suffix == ".json" or path.name.endswith(".log.json"):
-        rows, diagnostic = _parse_json_lines(path)
-    else:
-        rows, diagnostic = _parse_ascii_log(path)
-    normalized = [_normalize_row(row, log_name or path.stem.split(".")[0]) for row in rows]
+    diagnostic = _base_diagnostic(path)
+    normalized = list(_iter_zeek_rows(path, log_name or path.stem.split(".")[0], diagnostic))
     diagnostic["rows"] = len(normalized)
     return normalized, diagnostic
+
+
+def _iter_zeek_rows(path: Path, log_name: str, diagnostic: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield normalized rows one at a time. ``diagnostic`` is filled in as the file is read."""
+    if path.suffix == ".json" or path.name.endswith(".log.json"):
+        rows = _iter_json_lines(path, diagnostic)
+    else:
+        rows = _iter_ascii_log(path, diagnostic)
+    for row in rows:
+        yield _normalize_row(row, log_name)
 
 
 def _find_log(root: Path, name: str) -> Path | None:
@@ -214,11 +229,10 @@ def _base_diagnostic(path: Path) -> dict[str, Any]:
     }
 
 
-def _parse_json_lines(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    diagnostic = _base_diagnostic(path)
+def _iter_json_lines(path: Path, diagnostic: dict[str, Any]) -> Iterator[dict[str, Any]]:
     malformed_lines: list[int] = []
     non_object_lines: list[int] = []
+    shared = _ValueCache()
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line_number, line in enumerate(handle, start=1):
             line = line.strip()
@@ -236,21 +250,19 @@ def _parse_json_lines(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]
                 if len(non_object_lines) < 10:
                     non_object_lines.append(line_number)
                 continue
-            rows.append(value)
+            yield {key: shared(item) for key, item in value.items()}
     if malformed_lines:
         diagnostic["malformed_json_lines"] = malformed_lines
     if non_object_lines:
         diagnostic["non_object_json_lines"] = non_object_lines
-    return rows, diagnostic
 
 
-def _parse_ascii_log(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _iter_ascii_log(path: Path, diagnostic: dict[str, Any]) -> Iterator[dict[str, Any]]:
     separator = "\t"
     fields: list[str] | None = None
     unset = "-"
     empty = "(empty)"
-    rows: list[dict[str, Any]] = []
-    diagnostic = _base_diagnostic(path)
+    shared = _ValueCache()
 
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line_number, raw in enumerate(handle, start=1):
@@ -286,9 +298,8 @@ def _parse_ascii_log(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 diagnostic["extra_value_rows"] += 1
             row = {}
             for key, value in zip(fields, values, strict=False):
-                row[key] = None if value == unset else "" if value == empty else _coerce(value)
-            rows.append(row)
-    return rows, diagnostic
+                row[key] = None if value == unset else "" if value == empty else shared(_coerce(value))
+            yield row
 
 
 # Fields that describe one side of a connection, as (originator, responder) pairs, under both the normalized
@@ -389,6 +400,33 @@ def _normalize_row(row: dict[str, Any], log_name: str) -> dict[str, Any]:
     if log_name == "conn":
         normalized = _correct_midstream_direction(normalized)
     return normalized
+
+
+class _ValueCache:
+    """Gives repeated short text values (addresses, service names, states) one shared object.
+
+    Most of a log is the same few hundred strings over and over; sharing them shrinks the rows in memory, and the
+    row store writes a shared value to disk once per chunk instead of once per row. Long and unique values (such as
+    connection ids) are passed through untouched.
+    """
+
+    MAX_LENGTH = 48
+    MAX_ENTRIES = 50_000
+
+    def __init__(self) -> None:
+        self._seen: dict[str, str] = {}
+
+    def __call__(self, value: Any) -> Any:
+        if type(value) is not str or len(value) > self.MAX_LENGTH:
+            return value
+        seen = self._seen
+        shared = seen.get(value)
+        if shared is not None:
+            return shared
+        if len(seen) >= self.MAX_ENTRIES:
+            seen.clear()
+        seen[value] = value
+        return value
 
 
 def _coerce(value: str) -> Any:

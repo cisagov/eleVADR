@@ -308,6 +308,20 @@ number of connections.
 A counter that keeps changing means the server is working. The line does not say how far through that module it is. Cancel
 takes effect when the current module finishes, so on a slow module it can take a moment.
 
+### Very large captures and memory ###
+
+A capture with millions of connections would need tens of gigabytes of memory if every parsed Zeek row were kept in
+memory, because each row costs about 3 KB. eleVADR reads the Zeek logs as a stream instead. Up to
+`ELEVADR_ZEEK_RESIDENT_ROWS` rows (default 50,000) of each log stay in memory. A larger log is written to a temporary
+file in the system temporary folder (set `TMPDIR` to use another disk) and read back in chunks while the detectors run,
+and the report is built in one pass without making a second copy of the connections. Results are identical to those
+from an all-in-memory run. In a test with two million connections the peak memory was about 300 MB, and the temporary
+file was about twice the size of the connection log. Allow free disk space for it. The file is deleted when the analysis
+ends, and folders left behind by a killed process are removed after a day.
+
+The extra cost is time: reading rows back from disk makes the detector stage roughly a quarter slower on a log that does
+not fit in memory.
+
 ### Very large reports ###
 
 A flood or scan capture can involve hundreds of thousands of connections and tens of thousands of distinct hosts. The report
