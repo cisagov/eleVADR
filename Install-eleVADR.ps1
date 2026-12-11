@@ -30,6 +30,10 @@
     Skip the Docker Desktop license question (for IT-managed deployments where this has been decided).
 .PARAMETER CheckOnly
     Only report what is installed and what is missing, then exit. Changes nothing.
+.PARAMETER SkipDocker
+    TESTING ONLY. Treat Docker Desktop as present and working: do not check for it, install it or wait for it. Setup
+    does everything that does not need Docker (Python, Node.js, certificates, folder copy) and then stops before
+    first-run setup, which needs Docker for the database and Zeek.
 #>
 [CmdletBinding()]
 param(
@@ -41,6 +45,7 @@ param(
     [switch]$Yes,
     [switch]$AcceptDockerLicense,
     [switch]$CheckOnly,
+    [switch]$SkipDocker,
     # Internal: used when this script re-launches itself with administrator rights.
     [switch]$ElevatedInstall,
     [string]$Install = '',
@@ -107,6 +112,22 @@ function Test-IsAdmin {
         $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
         return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     } catch { return $false }
+}
+
+# True when an error message or winget exit code means the computer does not trust the certificate a website presented.
+function Test-TrustFailure($Text) {
+    if ($null -eq $Text) { return $false }
+    $value = [string]$Text
+    # -2147012851 is winget's 0x80072F0D (ERROR_INTERNET_INVALID_CA).
+    return ($value -match '(?i)trust relationship|SSL/TLS secure channel|certificate (chain|verification)|UntrustedRoot|PartialChain|RemoteCertificate|invalid peer certificate|UnknownIssuer|-2147012851|0x80072F0D')
+}
+
+function Get-TrustAdvice {
+    return ("This computer does not trust the certificate that the network presents for secure websites. That usually means the network inspects secure traffic and signs it with its own certificate, which a new computer has not been told to trust.`n" +
+            "  What to do: ask your IT team for the organization's root certificate (a .cer or .crt file). Then open PowerShell as administrator and run:`n" +
+            "      certutil -addstore -f Root `"C:\path\to\certificate.cer`"`n" +
+            "  (or double-click the file, choose Install Certificate, Local Machine, and place it in Trusted Root Certification Authorities). Then run this setup again.`n" +
+            "  On a work computer that is joined to the organization the certificate is normally already installed, so trying there, or from a network without inspection, also works. Setup never turns certificate checking off.")
 }
 
 function Update-SessionPath {
@@ -205,7 +226,12 @@ function Save-Download([string]$Url, [string]$Path) {
     Write-Info "Downloading $Url"
     $oldProgress = $ProgressPreference
     $ProgressPreference = 'SilentlyContinue'
-    try { Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path } finally { $ProgressPreference = $oldProgress }
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path
+    } catch {
+        if (Test-TrustFailure $_.Exception.Message) { Stop-Setup ("Could not download ${Url}: the certificate was not trusted.`n  " + (Get-TrustAdvice)) }
+        throw
+    } finally { $ProgressPreference = $oldProgress }
 }
 
 function Get-NodeInstallerInfo {
@@ -258,6 +284,7 @@ function Install-PythonRuntime {
                                        '--accept-package-agreements', '--accept-source-agreements')
         if ($r.ExitCode -eq 0) { return }
         Write-Warn "winget could not install Python (exit code $($r.ExitCode)); trying a direct download instead."
+        if (Test-TrustFailure $r.ExitCode) { Write-Warn 'That exit code means a certificate problem; if the direct download fails the same way, see the advice it prints.' }
     }
     $exe = Join-Path $env:TEMP 'python-3.12.10-amd64.exe'
     Save-Download $script:PythonFallbackUrl $exe
@@ -393,7 +420,24 @@ function Remove-StaleSecrets([string]$Project) {
     Write-Warn 'Removed a secrets file left over from another computer; a fresh one will be created.'
 }
 
+# Lets pip, npm and uv (which bring their own certificate lists) trust the Windows certificate store too, so a network that
+# signs secure traffic with its own certificate works once that certificate is installed on the computer.
+function Set-SystemCertificateOptions {
+    $env:UV_NATIVE_TLS = '1'
+    $env:UV_SYSTEM_CERTS = '1'
+    if (($env:NODE_OPTIONS -split '\s+') -notcontains '--use-system-ca') {
+        $env:NODE_OPTIONS = (@($env:NODE_OPTIONS, '--use-system-ca') | Where-Object { $_ }) -join ' '
+    }
+    # pip can use the system store from 24.2 on; older versions reject the option, so only set it when it is supported.
+    if (-not $env:PIP_USE_FEATURE) {
+        $r = Invoke-Native 'python' @('-m', 'pip', '--version')
+        $v = ConvertTo-VersionOrNull ([regex]::Match([string]$r.Output, 'pip (\d+\.\d+)').Groups[1].Value)
+        if ($r.ExitCode -eq 0 -and $v -and $v -ge [version]'24.2') { $env:PIP_USE_FEATURE = 'truststore' }
+    }
+}
+
 function Invoke-Bat([string]$Project, [string]$Name) {
+    Set-SystemCertificateOptions
     Push-Location -LiteralPath $Project
     try {
         & cmd.exe /c $Name
@@ -446,6 +490,10 @@ function Invoke-Main {
         'Look for Python 3.12 or newer, Node.js 22 and Docker Desktop',
         'Nothing is installed or changed in this step')
     $missing = @(Get-MissingComponents)
+    if ($SkipDocker) {
+        Write-Warn 'Test mode (-SkipDocker): Docker Desktop is assumed to be installed and running, and is not checked.'
+        $missing = @($missing | Where-Object { $_ -ne 'docker' })
+    }
     if ($CheckOnly) {
         if ($missing.Count -eq 0) { Write-Info 'Everything needed is installed.' } else { Write-Info ('Missing: ' + ($missing -join ', ')) }
         return
@@ -469,11 +517,20 @@ function Invoke-Main {
         Invoke-ElevatedInstall -Components $missing
         Update-SessionPath
         $still = @(Get-MissingComponents)
+        if ($SkipDocker) { $still = @($still | Where-Object { $_ -ne 'docker' }) }
         if ($still.Count -gt 0) {
             Stop-Setup ('Still missing after installing: ' + ($still -join ', ') + '. Close this window, open the setup again, and if it keeps happening send the log: ' + $script:LogPath)
         }
     }
 
+    if ($SkipDocker) {
+        Write-Step 'Step 3 of 6: Starting Docker (skipped: test mode)'
+        Write-Host ''
+        Write-Host '  TEST MODE: everything that does not need Docker has been checked and installed.' -ForegroundColor Yellow
+        Write-Host '  Stopping here, because first-run setup needs Docker (MongoDB database and the Zeek image).' -ForegroundColor Yellow
+        Write-Host '  Run again without -SkipDocker on a machine where Docker Desktop works to test the rest.' -ForegroundColor Yellow
+        return
+    }
     Write-Step 'Step 3 of 6: Starting Docker'
     Confirm-Step 'Make sure Docker is running' @(
         'Start Docker Desktop if it is not already running',
@@ -543,6 +600,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         Write-Host ''
         Write-Host '  SETUP STOPPED' -ForegroundColor Red
         Write-Host ('  ' + $_.Exception.Message) -ForegroundColor Red
+        if ((Test-TrustFailure $_.Exception.Message) -and $_.Exception.Message -notmatch 'certificate was not trusted') {
+            Write-Host ('  ' + (Get-TrustAdvice)) -ForegroundColor Yellow
+        }
         Write-Host "  Log file: $script:LogPath" -ForegroundColor Red
         if ($ElevatedInstall) { Read-Host '  Press Enter to close this window' | Out-Null }
     } finally {

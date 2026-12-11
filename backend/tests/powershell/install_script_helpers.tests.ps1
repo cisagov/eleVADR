@@ -142,6 +142,46 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 Check 'closed port times out' (Wait-Port -Port $port -TimeoutSeconds 2) 'False'
 Check 'timeout is respected (2-5 s)' (($sw.Elapsed.TotalSeconds -ge 1.9) -and ($sw.Elapsed.TotalSeconds -lt 6)) 'True'
 
+Write-Host '--- certificate trust'
+Check 'ssl trust error is recognised'     (Test-TrustFailure 'The underlying connection was closed: Could not establish trust relationship for the SSL/TLS secure channel.') 'True'
+Check 'winget invalid-CA code recognised' (Test-TrustFailure -2147012851) 'True'
+Check 'uv error is recognised'            (Test-TrustFailure 'invalid peer certificate: UnknownIssuer') 'True'
+Check 'a 404 is not a trust failure'      (Test-TrustFailure 'The remote server returned an error: (404) Not Found.') 'False'
+Check 'an ordinary exit code is not'      (Test-TrustFailure 1603) 'False'
+Check 'null is not'                       (Test-TrustFailure $null) 'False'
+$advice = Get-TrustAdvice
+Check 'advice names the certutil command' ($advice -match 'certutil -addstore -f Root') 'True'
+Check 'advice says checking is never off' ($advice -match 'never turns certificate checking off') 'True'
+function Save-DownloadProbe { try { Save-Download 'https://invalid.example/x.exe' (Join-Path ([IO.Path]::GetTempPath()) 'never.exe') } catch { return $_.Exception.Message } }
+function Invoke-WebRequest { throw [System.Net.WebException]::new('Could not establish trust relationship for the SSL/TLS secure channel.') }
+$msg = Save-DownloadProbe
+Check 'a trust failure on download says so and what to do' (($msg -match 'certificate was not trusted') -and ($msg -match 'certutil')) 'True'
+function Invoke-WebRequest { throw [System.Net.WebException]::new('The remote name could not be resolved') }
+Check 'other download failures keep their own message' ((Save-DownloadProbe) -match 'remote name could not be resolved') 'True'
+Remove-Item function:Invoke-WebRequest
+
+Write-Host '--- system certificate store for pip, npm and uv'
+$saved = @{ NODE = $env:NODE_OPTIONS; PIP = $env:PIP_USE_FEATURE; UVN = $env:UV_NATIVE_TLS; UVS = $env:UV_SYSTEM_CERTS }
+$env:NODE_OPTIONS = $null; $env:PIP_USE_FEATURE = $null
+function Invoke-Native { param([string]$File, [string[]]$Arguments = @()) [pscustomobject]@{ ExitCode = 0; Output = 'pip 25.0.1 from C:\\x (python 3.12)' } }
+Set-SystemCertificateOptions
+Check 'uv uses the system store'         "$env:UV_NATIVE_TLS$env:UV_SYSTEM_CERTS" '11'
+Check 'node uses the system store'       $env:NODE_OPTIONS '--use-system-ca'
+Check 'a new enough pip uses truststore' $env:PIP_USE_FEATURE 'truststore'
+Set-SystemCertificateOptions
+Check 'node option is not repeated'      $env:NODE_OPTIONS '--use-system-ca'
+$env:NODE_OPTIONS = '--max-old-space-size=4096'; Set-SystemCertificateOptions
+Check 'existing node options are kept'   $env:NODE_OPTIONS '--max-old-space-size=4096 --use-system-ca'
+$env:PIP_USE_FEATURE = $null
+function Invoke-Native { param([string]$File, [string[]]$Arguments = @()) [pscustomobject]@{ ExitCode = 0; Output = 'pip 23.2.1 from C:\\x (python 3.12)' } }
+Set-SystemCertificateOptions
+Check 'an old pip is left alone (it would reject the option)' "$env:PIP_USE_FEATURE" ''
+$env:PIP_USE_FEATURE = 'fast-deps'
+Set-SystemCertificateOptions
+Check "the user's own pip feature choice is kept" $env:PIP_USE_FEATURE 'fast-deps'
+$env:NODE_OPTIONS = $saved.NODE; $env:PIP_USE_FEATURE = $saved.PIP; $env:UV_NATIVE_TLS = $saved.UVN; $env:UV_SYSTEM_CERTS = $saved.UVS
+Remove-Item function:Invoke-Native
+
 Write-Host ''
 Write-Host "RESULT: $pass passed, $fail failed"
 exit ($(if ($fail -eq 0) { 0 } else { 1 }))

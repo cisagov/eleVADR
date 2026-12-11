@@ -325,6 +325,14 @@ backend and frontend are not containerized in this workflow.
 
 ---
 
+### Networks that inspect secure traffic
+
+Some organizations re-sign secure web traffic with their own certificate. A new computer does not trust it, and setup stops
+with "Could not establish trust relationship for the SSL/TLS secure channel" (or winget exit code -2147012851). Ask IT for the
+organization's root certificate and install it on the computer (`certutil -addstore -f Root <file>.cer` from an administrator
+PowerShell, or `update-ca-certificates` on Linux), then run setup again. Setup never turns certificate checking off. Once the
+certificate is installed, the Python, web and uv package steps use the system certificate store as well.
+
 ## Troubleshooting ##
 
 **The preflight rejects Node.js.** The frontend requires Node 22.22.3
@@ -354,3 +362,7 @@ image is available, or that native Zeek is on `PATH`.
 
 More troubleshooting, including CORS and upload-size settings, is in
 the [Operator Guide](operator-guide.md).
+
+### Testing the installer without Docker
+
+For testing the installer on a machine that cannot run Docker Desktop (for example a virtual machine without nested virtualization), run `Setup_eleVADR.bat -SkipDocker`. Docker is then assumed to be present and is not checked or installed, and setup stops before first-run setup, which needs Docker for the database and Zeek. It is for testing only.

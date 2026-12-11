@@ -161,6 +161,37 @@ Check 'times out -> mentions agreement, restart and sign-out' (($msg -like '*acc
 $msg = ''; try { Confirm-DockerRunning -JustInstalled $false } catch { $msg = $_.Exception.Message }
 Check 'not just installed -> no restart advice' ($msg -like '*restart the computer*') 'False'
 
+Write-Host '--- -SkipDocker (testing only): Docker is not installed and cannot run'
+function Test-IsWindowsHost { $true }
+function Resolve-ProjectFolder { param($Source) 'C:\eleVADR' }
+function Get-NodeStatus { [pscustomobject]@{ Version = [version]'22.23.5'; Ok = $true; TooNew = $false } }
+function Confirm-DockerRunning { param($JustInstalled) $script:calls.Add("docker-check:$JustInstalled") }
+function Remove-StaleSecrets { param($Project) $script:calls.Add('stale-secrets') }
+function Invoke-Bat { param($Project, $Name) $script:calls.Add("bat:$Name"); return 0 }
+function Wait-Port { param($Port, $TimeoutSeconds) $true }
+function Update-SessionPath { }
+function Confirm-Step { param($Title, $Details) $script:calls.Add("prompt:$Title") }
+function Confirm-DockerLicense { $script:calls.Add('license') }
+$NoStart = [System.Management.Automation.SwitchParameter]$false
+$SkipDocker = [System.Management.Automation.SwitchParameter]$true
+function Get-DockerStatus { [pscustomobject]@{ Installed = $false; Running = $false } }
+$script:pythonInstalled = $false
+function Get-PythonStatus { [pscustomobject]@{ Version = [version]'3.12.10'; Ok = $script:pythonInstalled } }
+function Invoke-ElevatedInstall { param($Components) $script:calls.Add('elevate:' + ($Components -join '+')); $script:pythonInstalled = $true }
+$script:calls.Clear(); $r = RunMain
+Check 'completes'                         $r 'OK'
+Check 'installs what is missing but not Docker' (($script:calls | Where-Object { $_ -like 'elevate:*' }) -join '') 'elevate:python'
+Check 'never checks or starts Docker'     (($script:calls -join ' ') -match 'docker-check|Make sure Docker') 'False'
+Check 'stops before first-run, which needs Docker' (($script:calls -join ' ') -match 'bat:') 'False'
+function Get-PythonStatus { [pscustomobject]@{ Version = [version]'3.12.10'; Ok = $true } }
+$script:calls.Clear(); $r = RunMain
+Check 'with nothing else missing: completes, installs nothing' ((($script:calls -join ' ') -match 'elevate') -or ($r -ne 'OK')) 'False'
+Check '...and asks no Docker licence question' (($script:calls -join ' ') -match 'license') 'False'
+$SkipDocker = [System.Management.Automation.SwitchParameter]$false
+function Get-DockerStatus { [pscustomobject]@{ Installed = $true; Running = $true } }
+$script:calls.Clear(); $r = RunMain
+Check 'without the switch Docker is checked again' (($script:calls -join ' ') -match 'docker-check') 'True'
+
 Write-Host ''
 Write-Host "RESULT: $pass passed, $fail failed"
 exit ($(if ($fail -eq 0) { 0 } else { 1 }))
