@@ -36,7 +36,7 @@ Failed logins are throttled per client address and per username (8 failures in 5
 
 - MongoDB is published only on `127.0.0.1`, with authentication enabled and a generated root credential.
 - Data lives in the named Docker volume `elevadr-mongodb-data` and survives container stop and recreation. Do not run `docker compose down -v` unless you intend to destroy the local database.
-- The image is pinned to `mongodb/mongodb-community-server:8.0.32-ubi9-slim`.
+- The image is `elevadr-mongodb:dev`, built from `docker/mongodb/Dockerfile` on `mongodb/mongodb-community-server:8.0.32-ubi9-slim` (pinned by tag) with the hardened `mongod.conf`. The container has a read-only root filesystem, all capabilities dropped and `no-new-privileges`. The first start builds it, so Docker must be able to pull the base image once.
 - The backend does not use the root account. Setup creates an application user (`elevadr_app`) with `readWrite` on the `elevadr` database only, verifies it, and writes its credentials into `ELEVADR_MONGODB_URI`. The root credentials stay in the env file for the container and are never loaded into the backend process.
 
 Installations created before this change keep working with the root account until you run `python -m backend.auth.local_runtime provision-app-user` once (MongoDB running, dependencies installed). It creates the user, checks that it can do everything the backend needs and cannot read MongoDB's user table, and only then switches the URI; if any check fails the env file is left untouched. Restart eleVADR afterward. `provision-app-user --revert-to-root` switches back.

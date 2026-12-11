@@ -3,9 +3,15 @@ name: elevadr-platform
 
 services:
   mongodb:
-    image: mongodb/mongodb-community-server:8.0.32-ubi9-slim
+    image: elevadr-mongodb:dev
+    build:
+      context: ./docker/mongodb
+      dockerfile: Dockerfile
     container_name: elevadr-mongodb
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
     environment:
       MONGODB_INITDB_ROOT_USERNAME: ${ELEVADR_MONGO_ROOT_USERNAME}
       MONGODB_INITDB_ROOT_PASSWORD: ${ELEVADR_MONGO_ROOT_PASSWORD}
@@ -13,6 +19,8 @@ services:
       - 127.0.0.1:${ELEVADR_MONGO_PORT:-27017}:27017
     volumes:
       - elevadr-mongodb-data:/data/db
+      - type: tmpfs
+        target: /tmp
     healthcheck:
       test:
         - CMD-SHELL
