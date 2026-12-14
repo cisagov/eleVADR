@@ -317,11 +317,22 @@ volume.
 
 ## Docker Compose ##
 
-`docker-compose.yml` defines only the local MongoDB service, bound to
-`127.0.0.1`. The helper scripts start MongoDB with
-`docker-compose.mongodb.yml` and `--env-file .elevadr-platform.env`, so
-use the scripts rather than calling `docker compose` directly. The
-backend and frontend are not containerized in this workflow.
+`docker-compose.yml` defines `mongodb`, `backend`, `elevadr-ui` and an
+optional `mongo-tools` helper. `docker-compose.mongodb.yml` defines only
+`mongodb`, with the same hardened image and security settings. All ports
+are bound to `127.0.0.1`. The Windows helper scripts start only the
+`mongodb` service from `docker-compose.yml`, and `elevadr.sh` on Linux
+starts it from `docker-compose.mongodb.yml`, both with
+`--env-file .elevadr-platform.env`, so use the scripts rather than
+calling `docker compose` directly. Both files use the container name
+`elevadr-mongodb` and the volume `elevadr-mongodb-data`, so do not run
+them at the same time. In this workflow the backend and frontend run on
+the host, not in containers.
+
+To run the whole stack in containers instead (UI on port 8080), stop
+`start_elevadr.bat` first, because the container backend also uses port
+8765. See `docker/README.md` in the repository for that workflow and for
+every setting.
 
 ---
 

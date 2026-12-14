@@ -11,6 +11,7 @@ import stat
 import struct
 import tempfile
 import zipfile
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -249,6 +250,26 @@ def _copy_storage(source: Path, dest: Path) -> dict[str, Any]:
     return files
 
 
+def _replace_storage_contents(root: Path, source: Path, files: Iterable[str] | None = None) -> None:
+    """Empty root without removing it (it may be a mounted volume), then copy source, or only files if given."""
+    root.mkdir(parents=True, exist_ok=True)
+    for child in root.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    if not source.exists():
+        return
+    if files is None:
+        shutil.copytree(source, root, dirs_exist_ok=True)
+        return
+    for rel in files:
+        safe = _safe_storage_path(rel)
+        target = root / safe
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / safe, target)
+
+
 def create_backup(destination: Path | None = None, *, allow_unencrypted: bool = False) -> Path:
     passphrase = _backup_passphrase()
     if passphrase and len(passphrase) < MIN_PASSPHRASE_CHARS:
@@ -477,18 +498,10 @@ def restore_backup(archive: Path, *, yes: bool = False, allow_unencrypted: bool 
         try:
             if STORAGE_ROOT.exists():
                 shutil.copytree(STORAGE_ROOT, storage_old)
-            shutil.rmtree(STORAGE_ROOT, ignore_errors=True)
-            STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
-            for rel in manifest.get("storageFiles", {}):
-                safe = _safe_storage_path(rel)
-                destination = STORAGE_ROOT / safe
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(new_storage / safe, destination)
+            _replace_storage_contents(STORAGE_ROOT, new_storage, manifest.get("storageFiles", {}))
             _restore_database(client[cfg.mongodb_database], stage, manifest)
         except Exception:
-            shutil.rmtree(STORAGE_ROOT, ignore_errors=True)
-            if storage_old.exists():
-                shutil.copytree(storage_old, STORAGE_ROOT)
+            _replace_storage_contents(STORAGE_ROOT, storage_old)
             _restore_database(client[cfg.mongodb_database], rollback, rollback_manifest)
             raise
     client.close()
