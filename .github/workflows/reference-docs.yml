@@ -67,7 +67,7 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name || inputs.release-tag || github.sha }}
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
           cache: pip
