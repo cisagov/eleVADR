@@ -135,7 +135,7 @@ def test_settings_come_from_the_environment_with_safe_fallbacks(monkeypatch) -> 
     pool = JobPool.from_env()
     assert (pool.workers, pool.queue_size, pool.per_user, pool.capacity) == (4, 0, 0, 4)
     monkeypatch.setenv("ELEVADR_JOB_WORKERS", "0")       # at least one worker
-    monkeypatch.setenv("ELEVADR_JOB_QUEUE", "plenty")    # unparseable: default
+    monkeypatch.setenv("ELEVADR_JOB_QUEUE", "plenty")    # unparsable: default
     assert (JobPool.from_env().workers, JobPool.from_env().queue_size) == (1, 8)
 
 

@@ -644,7 +644,7 @@ export function mergeScanIntoProfile(
 ): DetectionConfigurationProfile {
   // Lookups are indexed by key. A linear search per incoming row made this quadratic, which froze the page
   // for captures with tens of thousands of hosts. The first row with a given key still wins.
-  const indexRows = <T,>(rows: T[], key: (row: T) => string) => {
+  const indexRows = <T>(rows: T[], key: (row: T) => string) => {
     const index = new Map<string, number>();
     rows.forEach((row, i) => {
       const k = key(row);

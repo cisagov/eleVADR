@@ -4,7 +4,7 @@ Changes made in response to the backend audit (all findings except the deliberat
 in the shared archive).
 
 | Finding | Change |
-|---|---|
+| --- | --- |
 | M-1 shared temp mounted into Zeek | Each upload lives in its own `elevadr-job-*` directory; the Docker runtime never mounts the shared temp directory (it stages a single hard link/copy if it is handed a file there). Stale job directories are removed at startup. |
 | M-2 leaked jobs / temp files | A client-supplied `captureId` is validated before any job is registered; every exit path releases the pool slot, drops the registry entry and deletes the job directory. |
 | M-3 concurrent uploads | `JobPool.reserve()` claims a slot atomically before the body is read. Uploads are streamed to disk by `integration/multipart_stream.py` (no whole-body buffering); captures are retained with `save_file`, not from memory. |

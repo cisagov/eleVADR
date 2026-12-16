@@ -26,7 +26,7 @@ class SavedItemLimitError(ValueError):
 
 
 def limit_from_env(name: str, default: int) -> int:
-    """Read a non-negative integer limit; unparseable values fall back to the default."""
+    """Read a non-negative integer limit; unparsable values fall back to the default."""
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default

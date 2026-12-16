@@ -8,7 +8,6 @@ from functools import partial
 
 import pytest
 
-from backend.integration import detector_heartbeat as hb
 from backend.integration import pcap_analysis
 from backend.integration.detector_heartbeat import DetectorHeartbeat, format_elapsed
 from backend.integration.pcap_analysis import analyze_pcap_to_report

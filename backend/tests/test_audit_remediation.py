@@ -88,12 +88,9 @@ def test_the_save_lock_makes_cap_check_and_write_one_step(monkeypatch) -> None:
 
 # ---- second audit pass ------------------------------------------------------------------------------------------
 
-import io
 import os
 import socket
 import types
-from http.server import ThreadingHTTPServer
-from pathlib import Path
 
 from backend.integration import http_reference_server as server
 from backend.integration.multipart_stream import MultipartError, parse_multipart

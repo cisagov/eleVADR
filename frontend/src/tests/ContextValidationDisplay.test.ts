@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { cleanPort, cleanVlan, createEmptyProfile, migrateProfile } from "../app/components/DetectionConfiguration/profile";
-import { groupIssues, validateProfile } from "../app/components/DetectionConfiguration/validation";
+import {
+  cleanPort,
+  cleanVlan,
+  createEmptyProfile,
+  migrateProfile,
+} from "../app/components/DetectionConfiguration/profile";
+import {
+  groupIssues,
+  validateProfile,
+} from "../app/components/DetectionConfiguration/validation";
 
 function profileWithSegments(vlans: unknown[]) {
   const profile = createEmptyProfile();
@@ -28,10 +36,18 @@ describe("blank VLANs from a saved profile", () => {
   });
 
   it("a profile with null VLANs loads without validation errors", () => {
-    const raw = { ...profileWithSegments([null, null, "", 10]), schemaVersion: 3 };
+    const raw = {
+      ...profileWithSegments([null, null, "", 10]),
+      schemaVersion: 3,
+    };
     const { profile, issues } = migrateProfile(JSON.parse(JSON.stringify(raw)));
     expect(issues.filter((x) => x.severity === "error")).toEqual([]);
-    expect(profile!.segments.map((s) => s.vlanId)).toEqual([undefined, undefined, undefined, 10]);
+    expect(profile!.segments.map((s) => s.vlanId)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      10,
+    ]);
   });
 
   it("validation itself tolerates null", () => {
@@ -42,16 +58,22 @@ describe("blank VLANs from a saved profile", () => {
 
 describe("validation errors identify the entry", () => {
   it("names the segment and the value that is wrong, and the tab that fixes it", () => {
-    const issues = validateProfile(profileWithSegments([9999, 10])).filter((x) => x.severity === "error");
+    const issues = validateProfile(profileWithSegments([9999, 10])).filter(
+      (x) => x.severity === "error",
+    );
     expect(issues).toHaveLength(1);
-    expect(issues[0].item).toBe('Network segment "Observed 10.1.0.0/24" (10.1.0.0/24)');
+    expect(issues[0].item).toBe(
+      'Network segment "Observed 10.1.0.0/24" (10.1.0.0/24)',
+    );
     expect(issues[0].value).toBe("9999");
     expect(issues[0].tab).toBe("segments");
     expect(issues[0].tabLabel).toBe("Network Segments");
   });
 
   it("groups many identical errors into one entry listing each affected segment", () => {
-    const issues = validateProfile(profileWithSegments(Array.from({ length: 35 }, () => 5000)));
+    const issues = validateProfile(
+      profileWithSegments(Array.from({ length: 35 }, () => 5000)),
+    );
     const errors = issues.filter((x) => x.severity === "error");
     expect(errors).toHaveLength(35);
     const groups = groupIssues(errors);
@@ -64,7 +86,13 @@ describe("validation errors identify the entry", () => {
   it("keeps different problems as separate groups, errors first", () => {
     const profile = profileWithSegments([5000]);
     profile.segments[0].cidr = "";
-    profile.segments.push({ ...profile.segments[0], id: "x", cidr: "10.9.9.0/24", name: "", vlanId: undefined } as never);
+    profile.segments.push({
+      ...profile.segments[0],
+      id: "x",
+      cidr: "10.9.9.0/24",
+      name: "",
+      vlanId: undefined,
+    } as never);
     const groups = groupIssues(validateProfile(profile));
     expect(groups[0].severity).toBe("error");
     expect(new Set(groups.map((g) => g.message)).size).toBe(groups.length);
@@ -96,13 +124,39 @@ describe("ports saved by older builds", () => {
   it("loading a saved profile clears ICMP port 0, so it is no longer reported", () => {
     const profile = createEmptyProfile();
     profile.communicationPairs = [
-      { id: "i", sourceIp: "10.200.1.159", destinationIp: "10.50.1.10", protocol: "icmp", destinationPort: 0 },
-      { id: "t", sourceIp: "10.0.0.1", destinationIp: "10.0.0.2", protocol: "tcp", destinationPort: 0 },
-      { id: "n", sourceIp: "10.0.0.3", destinationIp: "10.0.0.2", protocol: "tcp", destinationPort: null },
+      {
+        id: "i",
+        sourceIp: "10.200.1.159",
+        destinationIp: "10.50.1.10",
+        protocol: "icmp",
+        destinationPort: 0,
+      },
+      {
+        id: "t",
+        sourceIp: "10.0.0.1",
+        destinationIp: "10.0.0.2",
+        protocol: "tcp",
+        destinationPort: 0,
+      },
+      {
+        id: "n",
+        sourceIp: "10.0.0.3",
+        destinationIp: "10.0.0.2",
+        protocol: "tcp",
+        destinationPort: null,
+      },
     ] as never;
-    const { profile: loaded, issues } = migrateProfile(JSON.parse(JSON.stringify({ ...profile, schemaVersion: 3 })));
-    expect(loaded!.communicationPairs.map((p) => p.destinationPort)).toEqual([undefined, 0, undefined]);
-    const portErrors = issues.filter((x) => x.severity === "error" && x.path.endsWith("destinationPort"));
+    const { profile: loaded, issues } = migrateProfile(
+      JSON.parse(JSON.stringify({ ...profile, schemaVersion: 3 })),
+    );
+    expect(loaded!.communicationPairs.map((p) => p.destinationPort)).toEqual([
+      undefined,
+      0,
+      undefined,
+    ]);
+    const portErrors = issues.filter(
+      (x) => x.severity === "error" && x.path.endsWith("destinationPort"),
+    );
     expect(portErrors).toHaveLength(1); // only the TCP port 0
     expect(portErrors[0].item).toContain("10.0.0.1");
   });
@@ -110,13 +164,40 @@ describe("ports saved by older builds", () => {
   it("each group says which communications filter lists exactly its entries", () => {
     const profile = createEmptyProfile();
     profile.communicationPairs = [
-      { id: "a", sourceIp: "10.0.0.1", destinationIp: "10.0.0.2", protocol: "tcp", destinationPort: 0 },
-      { id: "b", sourceIp: "bad", destinationIp: "10.0.0.2", protocol: "tcp", destinationPort: 80 },
-      { id: "c", sourceIp: "10.0.0.5", destinationIp: "10.0.0.6", protocol: "tcp", destinationPort: 80 },
-      { id: "d", sourceIp: "10.0.0.5", destinationIp: "10.0.0.6", protocol: "tcp", destinationPort: 80 },
+      {
+        id: "a",
+        sourceIp: "10.0.0.1",
+        destinationIp: "10.0.0.2",
+        protocol: "tcp",
+        destinationPort: 0,
+      },
+      {
+        id: "b",
+        sourceIp: "bad",
+        destinationIp: "10.0.0.2",
+        protocol: "tcp",
+        destinationPort: 80,
+      },
+      {
+        id: "c",
+        sourceIp: "10.0.0.5",
+        destinationIp: "10.0.0.6",
+        protocol: "tcp",
+        destinationPort: 80,
+      },
+      {
+        id: "d",
+        sourceIp: "10.0.0.5",
+        destinationIp: "10.0.0.6",
+        protocol: "tcp",
+        destinationPort: 80,
+      },
     ] as never;
-    const groups = groupIssues(validateProfile(profile).filter((x) => x.severity === "error"));
-    const filterFor = (text: RegExp) => groups.find((g) => text.test(g.message))!.pairFilter;
+    const groups = groupIssues(
+      validateProfile(profile).filter((x) => x.severity === "error"),
+    );
+    const filterFor = (text: RegExp) =>
+      groups.find((g) => text.test(g.message))!.pairFilter;
     expect(filterFor(/Port must be/)).toBe("bad-port");
     expect(filterFor(/valid source IP/)).toBe("invalid");
     expect(filterFor(/Duplicate communication/)).toBe("duplicate");
@@ -124,8 +205,19 @@ describe("ports saved by older builds", () => {
 
   it("problems outside the communications table carry no communications filter", () => {
     const profile = createEmptyProfile();
-    profile.segments = [{ id: "s", name: "x", cidr: "bad", role: "unknown", purdueLevel: "", addressing: "unknown" }] as never;
-    const groups = groupIssues(validateProfile(profile).filter((x) => x.severity === "error"));
+    profile.segments = [
+      {
+        id: "s",
+        name: "x",
+        cidr: "bad",
+        role: "unknown",
+        purdueLevel: "",
+        addressing: "unknown",
+      },
+    ] as never;
+    const groups = groupIssues(
+      validateProfile(profile).filter((x) => x.severity === "error"),
+    );
     expect(groups.every((g) => g.pairFilter === undefined)).toBe(true);
   });
 });

@@ -65,10 +65,20 @@ describe("detector coverage panel", () => {
     render(<DetectorCoveragePanel report={withCoverage()} />);
     expect(screen.getByText("2/3")).toBeInTheDocument();
     expect(screen.getByText("1/3")).toBeInTheDocument();
-    expect(screen.getByText(/modules saw no relevant traffic/i)).toBeInTheDocument();
-    expect(screen.getByText(/no ssl \+ x509 traffic in this capture/)).toBeInTheDocument();
-    expect(screen.getByText(/expected if your network does not use these protocols/i)).toBeInTheDocument();
-    expect(screen.getByText(/Disabled by default and not run/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/modules saw no relevant traffic/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/no ssl \+ x509 traffic in this capture/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /expected if your network does not use these protocols/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Disabled by default and not run/),
+    ).toBeInTheDocument();
   });
 });
 
@@ -87,8 +97,33 @@ describe("related findings", () => {
     report.arch_insights = {
       ...report.arch_insights,
       detector_findings: [
-        { ...base, title: "A", module_id: "ntp_source_drift", metadata: { event_group_key: "ntp-1", event_group_size: 2, event_group_modules: ["ntp_internet_multi_dest_ot", "ntp_source_drift"] } },
-        { ...base, title: "B", module_id: "ntp_internet_multi_dest_ot", metadata: { event_group_key: "ntp-1", event_group_size: 2, event_group_modules: ["ntp_internet_multi_dest_ot", "ntp_source_drift"], also_reported_by: [{ module_id: "x", title: "T" }] } },
+        {
+          ...base,
+          title: "A",
+          module_id: "ntp_source_drift",
+          metadata: {
+            event_group_key: "ntp-1",
+            event_group_size: 2,
+            event_group_modules: [
+              "ntp_internet_multi_dest_ot",
+              "ntp_source_drift",
+            ],
+          },
+        },
+        {
+          ...base,
+          title: "B",
+          module_id: "ntp_internet_multi_dest_ot",
+          metadata: {
+            event_group_key: "ntp-1",
+            event_group_size: 2,
+            event_group_modules: [
+              "ntp_internet_multi_dest_ot",
+              "ntp_source_drift",
+            ],
+            also_reported_by: [{ module_id: "x", title: "T" }],
+          },
+        },
         { ...base, title: "C", module_id: "dns_source_drift", metadata: {} },
       ],
     };
@@ -96,18 +131,24 @@ describe("related findings", () => {
   }
 
   it("derives group fields from finding metadata", () => {
-    const findings = deriveFindings(reportWithGroup()).filter((f) => f.moduleId);
+    const findings = deriveFindings(reportWithGroup()).filter(
+      (f) => f.moduleId,
+    );
     const a = findings.find((f) => f.title === "A")!;
     expect(a.eventGroupKey).toBe("ntp-1");
     expect(a.eventGroupSize).toBe(2);
     expect(findings.find((f) => f.title === "B")!.alsoReportedBy).toEqual([
       { moduleId: "x", title: "T" },
     ]);
-    expect(findings.find((f) => f.title === "C")!.eventGroupKey).toBeUndefined();
+    expect(
+      findings.find((f) => f.title === "C")!.eventGroupKey,
+    ).toBeUndefined();
   });
 
   it("collapses a group to its first finding and counts what was hidden", () => {
-    const detector = deriveFindings(reportWithGroup()).filter((f) => f.id.startsWith("detector:"));
+    const detector = deriveFindings(reportWithGroup()).filter((f) =>
+      f.id.startsWith("detector:"),
+    );
     const { rows, hidden } = groupRelatedFindings(detector);
     expect(rows).toHaveLength(2);
     expect(hidden.get("ntp-1")).toBe(1);
@@ -116,20 +157,36 @@ describe("related findings", () => {
   it("offers a grouping toggle only when related findings exist and applies it", () => {
     const report = reportWithGroup();
     render(
-      <FindingsPanel report={report} filters={[]} onFilter={() => {}} onSelect={() => {}} />,
+      <FindingsPanel
+        report={report}
+        filters={[]}
+        onFilter={() => {}}
+        onSelect={() => {}}
+      />,
     );
     const toggle = screen.getByLabelText(/Group related findings/);
-    const rowsBefore = screen.getAllByRole("button", { name: "Why flagged?" }).length;
+    const rowsBefore = screen.getAllByRole("button", {
+      name: "Why flagged?",
+    }).length;
     fireEvent.click(toggle);
-    const rowsAfter = screen.getAllByRole("button", { name: "Why flagged?" }).length;
+    const rowsAfter = screen.getAllByRole("button", {
+      name: "Why flagged?",
+    }).length;
     expect(rowsAfter).toBe(rowsBefore - 1);
   });
 
   it("does not show the toggle when no finding is related", () => {
     render(
-      <FindingsPanel report={createMockReport()} filters={[]} onFilter={() => {}} onSelect={() => {}} />,
+      <FindingsPanel
+        report={createMockReport()}
+        filters={[]}
+        onFilter={() => {}}
+        onSelect={() => {}}
+      />,
     );
-    expect(screen.queryByLabelText(/Group related findings/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Group related findings/),
+    ).not.toBeInTheDocument();
   });
 });
 
@@ -141,7 +198,13 @@ describe("module value ratings", () => {
       expect(moduleValue(id), id).toBeDefined();
     }
     const counts: Record<string, number> = {};
-    for (const v of Object.values(MODULE_VALUE_RATINGS)) counts[v.rating] = (counts[v.rating] || 0) + 1;
-    expect(counts).toEqual({ High: 20, Conditional: 38, Triage: 15, "Unavailable on stock": 2 });
+    for (const v of Object.values(MODULE_VALUE_RATINGS))
+      counts[v.rating] = (counts[v.rating] || 0) + 1;
+    expect(counts).toEqual({
+      High: 20,
+      Conditional: 38,
+      Triage: 15,
+      "Unavailable on stock": 2,
+    });
   });
 });

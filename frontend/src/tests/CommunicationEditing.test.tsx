@@ -3,23 +3,38 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import "@testing-library/jest-dom";
 import DetectionConfiguration from "../app/components/DetectionConfiguration/DetectionConfiguration";
-import { createEmptyProfile, saveProfile } from "../app/components/DetectionConfiguration/profile";
+import {
+  createEmptyProfile,
+  saveProfile,
+} from "../app/components/DetectionConfiguration/profile";
 
 function seed(ports: Array<number | undefined>) {
   localStorage.clear();
   const profile = createEmptyProfile();
   profile.name = "Port editing";
   profile.communicationPairs = ports.map((port, i) => ({
-    id: `p${i}`, sourceIp: `10.0.0.${i + 1}`, destinationIp: "10.0.1.1", protocol: "tcp", service: "", destinationPort: port,
-    source: "zeek", confidence: "low", reason: "", observedCount: 1,
+    id: `p${i}`,
+    sourceIp: `10.0.0.${i + 1}`,
+    destinationIp: "10.0.1.1",
+    protocol: "tcp",
+    service: "",
+    destinationPort: port,
+    source: "zeek",
+    confidence: "low",
+    reason: "",
+    observedCount: 1,
   })) as never;
   saveProfile(profile);
 }
 
 function openCommunicationsFiltered(filter: string) {
   render(<DetectionConfiguration open onClose={() => undefined} />);
-  fireEvent.click(screen.getByRole("button", { name: /Observed Communications/ }));
-  fireEvent.change(screen.getByLabelText("Show communications"), { target: { value: filter } });
+  fireEvent.click(
+    screen.getByRole("button", { name: /Observed Communications/ }),
+  );
+  fireEvent.change(screen.getByLabelText("Show communications"), {
+    target: { value: filter },
+  });
 }
 const portBoxes = () => screen.getAllByRole("spinbutton") as HTMLInputElement[];
 
@@ -61,9 +76,17 @@ describe("editing a communication's port while an invalid-port filter is on", ()
 
   it("the Show menu counts update live as ports are fixed", () => {
     openCommunicationsFiltered("bad-port");
-    expect(within(screen.getByLabelText("Show communications")).getByText(/invalid port.*\(2\)/)).toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText("Show communications")).getByText(
+        /invalid port.*\(2\)/,
+      ),
+    ).toBeInTheDocument();
     fireEvent.change(portBoxes()[0], { target: { value: "443" } });
-    expect(within(screen.getByLabelText("Show communications")).getByText(/invalid port.*\(1\)/)).toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText("Show communications")).getByText(
+        /invalid port.*\(1\)/,
+      ),
+    ).toBeInTheDocument();
   });
 });
 
@@ -73,11 +96,19 @@ describe("Go to from a validation error applies the matching filter", () => {
   it("opens Observed Communications showing only the entries with the invalid port", () => {
     render(<DetectionConfiguration open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("button", { name: /Complete Context/ }));
-    expect(screen.getByText(/Fix these first: 3 entries have an invalid value/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Go to Observed Communications/ }));
-    expect((screen.getByLabelText("Show communications") as HTMLSelectElement).value).toBe("bad-port");
+    expect(
+      screen.getByText(/Fix these first: 3 entries have an invalid value/),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Go to Observed Communications/ }),
+    );
+    expect(
+      (screen.getByLabelText("Show communications") as HTMLSelectElement).value,
+    ).toBe("bad-port");
     expect(portBoxes().map((box) => box.value)).toEqual(["0", "0", "0"]);
-    expect(screen.getByText(/Showing 3 of 5 communications/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Showing 3 of 5 communications/),
+    ).toBeInTheDocument();
   });
 
   it("a duplicate problem opens the duplicates view", () => {
@@ -85,13 +116,27 @@ describe("Go to from a validation error applies the matching filter", () => {
     const profile = createEmptyProfile();
     profile.name = "Duplicates";
     profile.communicationPairs = ["a", "b"].map((id) => ({
-      id, sourceIp: "10.0.0.1", destinationIp: "10.0.1.1", protocol: "tcp", service: "", destinationPort: 502,
-      source: "zeek", confidence: "low", reason: "", observedCount: 1,
+      id,
+      sourceIp: "10.0.0.1",
+      destinationIp: "10.0.1.1",
+      protocol: "tcp",
+      service: "",
+      destinationPort: 502,
+      source: "zeek",
+      confidence: "low",
+      reason: "",
+      observedCount: 1,
     })) as never;
     saveProfile(profile);
     render(<DetectionConfiguration open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("button", { name: /Complete Context/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Go to Observed Communications \(filtered/ }));
-    expect((screen.getByLabelText("Show communications") as HTMLSelectElement).value).toBe("duplicate");
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Go to Observed Communications \(filtered/,
+      }),
+    );
+    expect(
+      (screen.getByLabelText("Show communications") as HTMLSelectElement).value,
+    ).toBe("duplicate");
   });
 });

@@ -13,20 +13,35 @@ import {
   saveProfileWithinQuota,
   storageUsage,
 } from "../app/components/DetectionConfiguration/profile";
-import { flushProfileStore, resetProfileStoreForTests, storeError } from "../app/components/DetectionConfiguration/profileStore";
+import {
+  flushProfileStore,
+  resetProfileStoreForTests,
+  storeError,
+} from "../app/components/DetectionConfiguration/profileStore";
 
 const PROFILES_KEY = "elevadr:detection-configuration:profiles:v3";
 const ACTIVE_KEY = "elevadr:detection-configuration:active:v3";
 
 const asset = (name: string, i: number, source = "zeek") => ({
-  id: `${name}-${i}`, ip: `10.${(i >> 8) & 255}.${i & 255}.1`, macAddresses: [], assetType: "Observed host", role: "Unknown",
-  services: ["tcp/443"], ports: [443], source, confidence: "low", reason: "Observed in conn.log", observedCount: 3,
+  id: `${name}-${i}`,
+  ip: `10.${(i >> 8) & 255}.${i & 255}.1`,
+  macAddresses: [],
+  assetType: "Observed host",
+  role: "Unknown",
+  services: ["tcp/443"],
+  ports: [443],
+  source,
+  confidence: "low",
+  reason: "Observed in conn.log",
+  observedCount: 3,
 });
 const make = (name: string, assets = 0, updatedAt?: string) => {
   const profile = createEmptyProfile();
   profile.id = `id-${name}`; // the test environment returns the same random id every time
   profile.name = name;
-  profile.assets = Array.from({ length: assets }, (_, i) => asset(name, i)) as never;
+  profile.assets = Array.from({ length: assets }, (_, i) =>
+    asset(name, i),
+  ) as never;
   if (updatedAt) profile.updatedAt = updatedAt;
   return profile;
 };
@@ -37,8 +52,14 @@ function rawRecords(): Promise<Array<Record<string, unknown>>> {
     const open = indexedDB.open("elevadr-contexts", 1);
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
-      const req = open.result.transaction("profiles", "readonly").objectStore("profiles").getAll();
-      req.onsuccess = () => { open.result.close(); resolve(req.result); };
+      const req = open.result
+        .transaction("profiles", "readonly")
+        .objectStore("profiles")
+        .getAll();
+      req.onsuccess = () => {
+        open.result.close();
+        resolve(req.result);
+      };
       req.onerror = () => reject(req.error);
     };
   });
@@ -54,7 +75,8 @@ async function reload() {
 beforeEach(() => {
   localStorage.clear();
   resetProfileStoreForTests();
-  (globalThis as unknown as { indexedDB: unknown }).indexedDB = new IDBFactory();
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB =
+    new IDBFactory();
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -70,12 +92,21 @@ describe("saved Contexts in IndexedDB", () => {
     saveProfile(make("alpha", 10));
     saveProfile(make("beta", 20));
     await flushProfileStore();
-    expect((await rawRecords()).map((r) => r.name).sort()).toEqual(["alpha", "beta"]);
+    expect((await rawRecords()).map((r) => r.name).sort()).toEqual([
+      "alpha",
+      "beta",
+    ]);
     expect(localStorage.getItem(PROFILES_KEY)).toBeNull(); // nothing large goes to local storage
 
     await reload();
-    expect(listProfiles().map((p) => p.name).sort()).toEqual(["alpha", "beta"]);
-    expect(listProfiles().find((p) => p.name === "beta")!.assets).toHaveLength(20);
+    expect(
+      listProfiles()
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(["alpha", "beta"]);
+    expect(listProfiles().find((p) => p.name === "beta")!.assets).toHaveLength(
+      20,
+    );
   });
 
   it("stores a Context far larger than the 5 MB local-storage limit, with nothing trimmed", async () => {
@@ -92,7 +123,9 @@ describe("saved Contexts in IndexedDB", () => {
     await initProfileStorage();
     for (const name of ["one", "two", "three"]) saveProfile(make(name, 20000));
     await reload();
-    expect(listProfiles().map((p) => p.assets.length)).toEqual([20000, 20000, 20000]);
+    expect(listProfiles().map((p) => p.assets.length)).toEqual([
+      20000, 20000, 20000,
+    ]);
   });
 
   it("writes only the Contexts that changed", async () => {
@@ -144,9 +177,16 @@ describe("moving Contexts from local storage", () => {
     seedLocalStorage([make("old one", 30), make("old two", 40)]);
     localStorage.setItem(ACTIVE_KEY, "id-old two");
     expect(await initProfileStorage()).toBe("indexeddb");
-    expect((await rawRecords()).map((r) => r.name).sort()).toEqual(["old one", "old two"]);
+    expect((await rawRecords()).map((r) => r.name).sort()).toEqual([
+      "old one",
+      "old two",
+    ]);
     expect(localStorage.getItem(PROFILES_KEY)).toBeNull();
-    expect(listProfiles().map((p) => p.name).sort()).toEqual(["old one", "old two"]);
+    expect(
+      listProfiles()
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(["old one", "old two"]);
     expect(localStorage.getItem(ACTIVE_KEY)).toBe("id-old two");
   });
 
@@ -157,7 +197,10 @@ describe("moving Contexts from local storage", () => {
     await flushProfileStore();
     resetProfileStoreForTests();
     // a newer copy and an extra Context are in local storage
-    seedLocalStorage([make("shared", 7, "2030-01-01T00:00:00.000Z"), make("extra", 3)]);
+    seedLocalStorage([
+      make("shared", 7, "2030-01-01T00:00:00.000Z"),
+      make("extra", 3),
+    ]);
     await initProfileStorage();
     const byName = Object.fromEntries(listProfiles().map((p) => [p.name, p]));
     expect(byName["shared"].assets).toHaveLength(7);
@@ -166,7 +209,9 @@ describe("moving Contexts from local storage", () => {
 
   it("does not lose the local copy if writing to IndexedDB fails, and falls back to local storage", async () => {
     seedLocalStorage([make("precious", 30)]);
-    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => { throw new Error("disk full"); });
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new Error("disk full");
+    });
     expect(await initProfileStorage()).toBe("localstorage");
     expect(localStorage.getItem(PROFILES_KEY)).not.toBeNull();
     expect(listProfiles().map((p) => p.name)).toEqual(["precious"]); // still usable through local storage
@@ -178,12 +223,22 @@ describe("when IndexedDB is not available", () => {
     delete (globalThis as unknown as { indexedDB: unknown }).indexedDB;
     expect(await initProfileStorage()).toBe("localstorage");
     saveProfile(make("alpha", 3));
-    expect((JSON.parse(localStorage.getItem(PROFILES_KEY)!) as Array<{ name: string }>).map((p) => p.name)).toEqual(["alpha"]);
+    expect(
+      (
+        JSON.parse(localStorage.getItem(PROFILES_KEY)!) as Array<{
+          name: string;
+        }>
+      ).map((p) => p.name),
+    ).toEqual(["alpha"]);
   });
 
   it("falls back when opening it fails, leaving local storage untouched", async () => {
     localStorage.setItem(PROFILES_KEY, JSON.stringify([make("kept", 2)]));
-    (globalThis as unknown as { indexedDB: unknown }).indexedDB = { open: () => { throw new Error("blocked by policy"); } };
+    (globalThis as unknown as { indexedDB: unknown }).indexedDB = {
+      open: () => {
+        throw new Error("blocked by policy");
+      },
+    };
     expect(await initProfileStorage()).toBe("localstorage");
     expect(listProfiles().map((p) => p.name)).toEqual(["kept"]);
   });
@@ -194,16 +249,28 @@ describe("a failed background write", () => {
     await initProfileStorage();
     saveProfile(make("alpha", 2));
     await flushProfileStore();
-    const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => { throw new Error("quota"); });
+    const put = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(() => {
+        throw new Error("quota");
+      });
     saveProfile(make("beta", 2));
     await flushProfileStore();
     expect(storeError()).toMatch(/could not be written to browser storage/);
-    expect(listProfiles().map((p) => p.name).sort()).toEqual(["alpha", "beta"]); // still usable
+    expect(
+      listProfiles()
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(["alpha", "beta"]); // still usable
     put.mockRestore();
     saveProfile(make("gamma", 2));
     await flushProfileStore();
     expect(storeError()).toBeNull();
-    expect((await rawRecords()).map((r) => r.name).sort()).toEqual(["alpha", "beta", "gamma"]); // beta is retried too
+    expect((await rawRecords()).map((r) => r.name).sort()).toEqual([
+      "alpha",
+      "beta",
+      "gamma",
+    ]); // beta is retried too
   });
 });
 
@@ -214,7 +281,9 @@ describe("storage usage and cleanup with IndexedDB", () => {
     saveProfile(make("big", 3000));
     const usage = storageUsage();
     expect(usage.profiles.map((p) => p.name)).toEqual(["big", "small"]);
-    expect(describeStorageUsage(usage)).toMatch(/Saved Contexts use \d+\.\d MB of browser storage/);
+    expect(describeStorageUsage(usage)).toMatch(
+      /Saved Contexts use \d+\.\d MB of browser storage/,
+    );
     expect(describeStorageUsage(usage)).not.toMatch(/of about/);
   });
 

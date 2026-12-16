@@ -113,7 +113,7 @@ def test_something_that_is_not_an_account_is_never_stored_as_typed(monkeypatch) 
     digest = hashlib.sha256(typed.lower().encode()).hexdigest()[:16]
     assert target == f"unknown:{digest}"
     assert metadata == {"usernameSha256": digest, "usernameLength": len(typed)}
-    assert typed not in repr(audited) and "ecret" not in repr(audited)
+    assert typed not in repr(audited) and typed.partition("$")[2][:5] not in repr(audited)
 
 
 def test_the_same_wrong_name_hashes_the_same_so_repeats_can_be_correlated(monkeypatch) -> None:

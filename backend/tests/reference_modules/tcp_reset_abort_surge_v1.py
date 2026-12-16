@@ -1,6 +1,6 @@
 from __future__ import annotations
 from collections import defaultdict
-from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
+from elevadr_modules.models import Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
 
 RESET_STATES={'RSTO','RSTR','RSTOS0','RSTRH','REJ','SHR','SH'}

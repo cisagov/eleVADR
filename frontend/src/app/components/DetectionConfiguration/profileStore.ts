@@ -55,18 +55,23 @@ function setError(message: string | null): void {
   listeners.forEach((listener) => listener());
 }
 
-const describe = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+const describe = (error: unknown) =>
+  error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("IndexedDB request failed"));
+    req.onerror = () =>
+      reject(req.error ?? new Error("IndexedDB request failed"));
   });
 }
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("Opening IndexedDB timed out")), OPEN_TIMEOUT_MS);
+    const timeout = setTimeout(
+      () => reject(new Error("Opening IndexedDB timed out")),
+      OPEN_TIMEOUT_MS,
+    );
     let opened: IDBOpenDBRequest;
     try {
       opened = indexedDB.open(DB_NAME, DB_VERSION);
@@ -76,7 +81,8 @@ function openDatabase(): Promise<IDBDatabase> {
       return;
     }
     opened.onupgradeneeded = () => {
-      if (!opened.result.objectStoreNames.contains(STORE)) opened.result.createObjectStore(STORE, { keyPath: "id" });
+      if (!opened.result.objectStoreNames.contains(STORE))
+        opened.result.createObjectStore(STORE, { keyPath: "id" });
     };
     opened.onsuccess = () => {
       clearTimeout(timeout);
@@ -98,7 +104,9 @@ function writeChanges(): Promise<void> {
   if (!database) return Promise.resolve();
   const snapshot = cache.slice();
   const keep = new Set(snapshot.map((profile) => profile.id));
-  const changed = snapshot.filter((profile) => persisted.get(profile.id) !== profile);
+  const changed = snapshot.filter(
+    (profile) => persisted.get(profile.id) !== profile,
+  );
   const removed = [...persisted.keys()].filter((id) => !keep.has(id));
   if (!changed.length && !removed.length) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -106,7 +114,9 @@ function writeChanges(): Promise<void> {
     try {
       tx = database.transaction(STORE, "readwrite");
     } catch (error) {
-      setError(`Saved Contexts could not be written to browser storage (${describe(error)}). They stay available until this page closes.`);
+      setError(
+        `Saved Contexts could not be written to browser storage (${describe(error)}). They stay available until this page closes.`,
+      );
       resolve();
       return;
     }
@@ -135,7 +145,9 @@ function writeChanges(): Promise<void> {
       // For example data that cannot be stored. Abort so nothing is half-written, and keep later writes working.
       if (!failed) {
         failed = true;
-        setError(`Saved Contexts could not be written to browser storage (${describe(error)}). They stay available until this page closes.`);
+        setError(
+          `Saved Contexts could not be written to browser storage (${describe(error)}). They stay available until this page closes.`,
+        );
       }
       try {
         tx.abort();
@@ -203,15 +215,23 @@ export async function initProfileStore<T extends Identified>(options: {
   try {
     const database = await openDatabase();
     database.onversionchange = () => database.close();
-    const stored = (await request(database.transaction(STORE, "readonly").objectStore(STORE).getAll())) as unknown[];
-    const fromDb = stored.map((raw) => options.migrate(raw)).filter((p): p is T => Boolean(p));
+    const stored = (await request(
+      database.transaction(STORE, "readonly").objectStore(STORE).getAll(),
+    )) as unknown[];
+    const fromDb = stored
+      .map((raw) => options.migrate(raw))
+      .filter((p): p is T => Boolean(p));
     const fromLocal = options.fromLocalStorage();
 
     const byId = new Map<string, T>();
     for (const profile of fromDb) byId.set(profile.id, profile);
     for (const profile of fromLocal) {
       const existing = byId.get(profile.id);
-      if (!existing || String(profile.updatedAt ?? "") > String(existing.updatedAt ?? "")) byId.set(profile.id, profile);
+      if (
+        !existing ||
+        String(profile.updatedAt ?? "") > String(existing.updatedAt ?? "")
+      )
+        byId.set(profile.id, profile);
     }
 
     db = database;
@@ -221,7 +241,9 @@ export async function initProfileStore<T extends Identified>(options: {
     await startWrite();
     if (lastError) throw new Error(lastError);
     if (fromLocal.length) {
-      const confirmed = await request(database.transaction(STORE, "readonly").objectStore(STORE).count());
+      const confirmed = await request(
+        database.transaction(STORE, "readonly").objectStore(STORE).count(),
+      );
       if (confirmed >= byId.size) options.clearLocalStorageCopy();
     }
     hookLifecycle();
@@ -240,7 +262,10 @@ export async function initProfileStore<T extends Identified>(options: {
     cache = [];
     persisted = new Map();
     setError(null);
-    console.warn("eleVADR: IndexedDB is unavailable; saved Contexts stay in local storage.", describe(error));
+    console.warn(
+      "eleVADR: IndexedDB is unavailable; saved Contexts stay in local storage.",
+      describe(error),
+    );
     return mode;
   }
 }

@@ -347,9 +347,14 @@ describe("Detection Configuration Zeek scanner", () => {
       "3\tC3\t10.10.10.22\t40000\t10.10.10.10\t502\ttcp\tmodbus",
     ].join("\n");
     const result = await scanZeekFiles([new File([conn], "conn.log")]);
-    const byProto = (proto: string) => result.pairs.filter((p) => p.protocol === proto);
+    const byProto = (proto: string) =>
+      result.pairs.filter((p) => p.protocol === proto);
     expect(byProto("icmp")).toHaveLength(1);
     expect(byProto("icmp")[0].destinationPort).toBeUndefined();
-    expect(byProto("tcp").map((p) => p.destinationPort).sort()).toEqual([0, 502]);
+    expect(
+      byProto("tcp")
+        .map((p) => p.destinationPort)
+        .sort(),
+    ).toEqual([0, 502]);
   });
 });

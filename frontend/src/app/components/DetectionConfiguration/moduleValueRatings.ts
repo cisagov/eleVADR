@@ -4,7 +4,11 @@
  * module's evidence can support; they are not measured field performance or coverage.
  */
 
-export type ModuleValueRating = "High" | "Conditional" | "Triage" | "Unavailable on stock";
+export type ModuleValueRating =
+  | "High"
+  | "Conditional"
+  | "Triage"
+  | "Unavailable on stock";
 
 export interface ModuleValue {
   rating: ModuleValueRating;

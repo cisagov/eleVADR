@@ -65,7 +65,9 @@ export function coverageView(report: ElevadrReport): CoverageView | undefined {
     }
   }
   const logRows: Record<string, number> = {};
-  for (const [name, value] of Object.entries(record(summary.zeek_log_rows) ?? {}))
+  for (const [name, value] of Object.entries(
+    record(summary.zeek_log_rows) ?? {},
+  ))
     logRows[name] = Number(value) || 0;
   return {
     sufficient: String(summary.sufficient_inputs_over_completed ?? "—"),
@@ -88,7 +90,8 @@ export function coverageView(report: ElevadrReport): CoverageView | undefined {
 }
 
 function missingText(item: ModuleCoverage): string {
-  if (item.missing.length) return `no ${item.missing.join(" + ")} traffic in this capture`;
+  if (item.missing.length)
+    return `no ${item.missing.join(" + ")} traffic in this capture`;
   if (item.anyOfMissing)
     return `none of ${item.requiredAnyOf.join(", ")} seen in this capture`;
   return "no relevant traffic in this capture";
@@ -148,15 +151,17 @@ const DetectorCoveragePanel: React.FC<{ report: ElevadrReport }> = ({
         {view.noFindings.length > 0 && (
           <details className="coverage-details">
             <summary>
-              Saw relevant traffic and found nothing (
-              {view.noFindings.length})
+              Saw relevant traffic and found nothing ({view.noFindings.length})
             </summary>
             <ul>
               {view.noFindings.map((id) => (
                 <li key={id}>
                   {formatModuleTitle(id)}
                   {view.undeclared.includes(id) && (
-                    <em> — declares no required logs, so this is a weaker result</em>
+                    <em>
+                      {" "}
+                      — declares no required logs, so this is a weaker result
+                    </em>
                   )}
                 </li>
               ))}
@@ -166,7 +171,9 @@ const DetectorCoveragePanel: React.FC<{ report: ElevadrReport }> = ({
         {logs.length > 0 && (
           <p className="coverage-logs">
             <strong>Zeek log rows seen:</strong>{" "}
-            {logs.map(([name, rows]) => `${name} ${rows.toLocaleString()}`).join(" · ")}
+            {logs
+              .map(([name, rows]) => `${name} ${rows.toLocaleString()}`)
+              .join(" · ")}
           </p>
         )}
         {view.disabledByDefault.length > 0 && (

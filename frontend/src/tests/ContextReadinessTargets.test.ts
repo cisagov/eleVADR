@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyProfile, readiness } from "../app/components/DetectionConfiguration/profile";
+import {
+  createEmptyProfile,
+  readiness,
+} from "../app/components/DetectionConfiguration/profile";
 import { READINESS_TARGETS } from "../app/components/DetectionConfiguration/DetectionConfiguration";
 
 describe("context readiness items", () => {
@@ -16,7 +19,9 @@ describe("context readiness items", () => {
   });
 
   it("covers every readiness id that can ever be flagged, not just the empty-profile ones", () => {
-    const ids = readiness(createEmptyProfile()).map((item) => item.id).filter((id) => id !== "defaults");
+    const ids = readiness(createEmptyProfile())
+      .map((item) => item.id)
+      .filter((id) => id !== "defaults");
     for (const id of ids) expect(READINESS_TARGETS[id], id).toBeDefined();
   });
 });

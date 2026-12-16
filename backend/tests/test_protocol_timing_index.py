@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import random
 import time
-from types import SimpleNamespace
 
 from backend.integration.detector_runtime import ensure_detector_package
 

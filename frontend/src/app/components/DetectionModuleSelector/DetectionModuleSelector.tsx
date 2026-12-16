@@ -470,7 +470,9 @@ const DetectionModuleSelector: React.FC<Props> = ({
                           <span
                             className={`module-value-badge module-value-${moduleValue(
                               detailModule.id,
-                            )!.rating.split(" ")[0].toLowerCase()}`}
+                            )!
+                              .rating.split(" ")[0]
+                              .toLowerCase()}`}
                           >
                             {moduleValue(detailModule.id)!.rating}
                           </span>{" "}

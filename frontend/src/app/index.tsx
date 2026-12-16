@@ -12,7 +12,12 @@ const root = ReactDOM.createRoot(
 // Saved Contexts are loaded from browser storage once, before the first render, because the app reads them
 // synchronously. If that fails the app starts anyway and uses local storage as it always did.
 void initProfileStorage()
-  .catch((error) => console.warn("eleVADR: could not load saved Contexts from IndexedDB", error))
+  .catch((error) =>
+    console.warn(
+      "eleVADR: could not load saved Contexts from IndexedDB",
+      error,
+    ),
+  )
   .finally(() => {
     root.render(
       <React.StrictMode>

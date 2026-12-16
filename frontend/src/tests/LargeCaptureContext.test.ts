@@ -14,15 +14,37 @@ import { mergeScanIntoProfile } from "../app/components/DetectionConfiguration/z
 import type { ZeekScanResult } from "../app/components/DetectionConfiguration/zeekScanner";
 
 const asset = (i: number, over: Record<string, unknown> = {}) => ({
-  id: `a${i}`, ip: `10.${(i >> 8) & 255}.${i & 255}.1`, macAddresses: [], assetType: "Observed host", role: "Unknown",
-  services: ["tcp/443"], ports: [443], source: "zeek", confidence: "low", reason: "Observed in conn.log", observedCount: 3, ...over,
+  id: `a${i}`,
+  ip: `10.${(i >> 8) & 255}.${i & 255}.1`,
+  macAddresses: [],
+  assetType: "Observed host",
+  role: "Unknown",
+  services: ["tcp/443"],
+  ports: [443],
+  source: "zeek",
+  confidence: "low",
+  reason: "Observed in conn.log",
+  observedCount: 3,
+  ...over,
 });
 
 function scan(n: number, over: Partial<ZeekScanResult> = {}): ZeekScanResult {
   return {
-    segments: [], assets: Array.from({ length: n }, (_, i) => asset(i)) as never, infrastructure: [], pairs: [],
-    filesScanned: 1, selectedFileCount: 1, sourceLabel: "t", fileNames: [], recordsParsed: 1, logTypes: {}, warnings: [],
-    dhcpAssignmentsObserved: 0, ipv6AddressesObserved: 0, logs: {}, ...over,
+    segments: [],
+    assets: Array.from({ length: n }, (_, i) => asset(i)) as never,
+    infrastructure: [],
+    pairs: [],
+    filesScanned: 1,
+    selectedFileCount: 1,
+    sourceLabel: "t",
+    fileNames: [],
+    recordsParsed: 1,
+    logTypes: {},
+    warnings: [],
+    dhcpAssignmentsObserved: 0,
+    ipv6AddressesObserved: 0,
+    logs: {},
+    ...over,
   };
 }
 
@@ -42,22 +64,55 @@ describe("merging a large scan", () => {
 
   it("still merges rows with the same key, ignoring case and spaces, and keeps the first", () => {
     const existing = createEmptyProfile();
-    existing.assets = [asset(1, { ip: " 10.0.0.1 ", services: ["ssh"], source: "user", reason: "mine" })] as never;
-    const merged = mergeScanIntoProfile(existing, scan(0, { assets: [asset(2, { ip: "10.0.0.1", services: ["tcp/443"] }), asset(3, { ip: "10.0.0.2" })] as never }));
+    existing.assets = [
+      asset(1, {
+        ip: " 10.0.0.1 ",
+        services: ["ssh"],
+        source: "user",
+        reason: "mine",
+      }),
+    ] as never;
+    const merged = mergeScanIntoProfile(
+      existing,
+      scan(0, {
+        assets: [
+          asset(2, { ip: "10.0.0.1", services: ["tcp/443"] }),
+          asset(3, { ip: "10.0.0.2" }),
+        ] as never,
+      }),
+    );
     expect(merged.assets).toHaveLength(2);
     expect(merged.assets[0].services.sort()).toEqual(["ssh", "tcp/443"]);
     expect(merged.assets[0].reason).toBe("mine"); // user-owned row keeps its own reason
   });
 
   it("collapses duplicate hosts inside one scan and duplicate segments and infrastructure", () => {
-    const segment = (id: string, cidr: string) => ({ id, name: id, cidr, role: "unknown", purdueLevel: "", addressing: "unknown", source: "zeek" });
-    const merged = mergeScanIntoProfile(createEmptyProfile(), scan(0, {
-      assets: [asset(1, { ip: "10.0.0.9" }), asset(2, { ip: "10.0.0.9" })] as never,
-      segments: [segment("s1", "10.0.0.0/24"), segment("s2", "10.0.0.0/24 ")] as never,
-      infrastructure: [
-        { id: "i1", kind: "dns", value: "10.0.0.53", source: "zeek" }, { id: "i2", kind: "DNS", value: "10.0.0.53", source: "zeek" },
-      ] as never,
-    }));
+    const segment = (id: string, cidr: string) => ({
+      id,
+      name: id,
+      cidr,
+      role: "unknown",
+      purdueLevel: "",
+      addressing: "unknown",
+      source: "zeek",
+    });
+    const merged = mergeScanIntoProfile(
+      createEmptyProfile(),
+      scan(0, {
+        assets: [
+          asset(1, { ip: "10.0.0.9" }),
+          asset(2, { ip: "10.0.0.9" }),
+        ] as never,
+        segments: [
+          segment("s1", "10.0.0.0/24"),
+          segment("s2", "10.0.0.0/24 "),
+        ] as never,
+        infrastructure: [
+          { id: "i1", kind: "dns", value: "10.0.0.53", source: "zeek" },
+          { id: "i2", kind: "DNS", value: "10.0.0.53", source: "zeek" },
+        ] as never,
+      }),
+    );
     expect(merged.assets).toHaveLength(1);
     expect(merged.segments).toHaveLength(1);
     expect(merged.infrastructure).toHaveLength(1);
@@ -68,7 +123,11 @@ describe("saving a profile too big for browser storage", () => {
   beforeEach(() => localStorage.clear());
 
   it("recognizes storage-quota errors", () => {
-    expect(isStorageQuotaError(Object.assign(new Error("x"), { name: "QuotaExceededError" }))).toBe(true);
+    expect(
+      isStorageQuotaError(
+        Object.assign(new Error("x"), { name: "QuotaExceededError" }),
+      ),
+    ).toBe(true);
     expect(isStorageQuotaError({ code: 22 })).toBe(true);
     expect(isStorageQuotaError(new Error("other"))).toBe(false);
     expect(isStorageQuotaError(null)).toBe(false);
@@ -88,36 +147,55 @@ describe("saving a profile too big for browser storage", () => {
     profile.name = "huge";
     profile.assets = [
       ...Array.from({ length: 30000 }, (_, i) => asset(i)),
-      asset(99999, { ip: "192.168.50.50", role: "OT", assetType: "PLC", services: ["modbus"] }),
+      asset(99999, {
+        ip: "192.168.50.50",
+        role: "OT",
+        assetType: "PLC",
+        services: ["modbus"],
+      }),
     ] as never;
     const result = saveProfileWithinQuota(profile);
     expect(result.trimmed).toBeDefined();
     expect(result.trimmed!.totalAssets).toBe(30001);
     expect(result.trimmed!.keptAssets).toBeLessThan(30001);
     expect(result.profile.assets).toHaveLength(result.trimmed!.keptAssets);
-    expect(result.profile.assets.some((a) => a.ip === "192.168.50.50")).toBe(true); // the OT device survives
-    expect(JSON.parse(localStorage.getItem("elevadr:detection-configuration:profiles:v3")!).length).toBe(1);
+    expect(result.profile.assets.some((a) => a.ip === "192.168.50.50")).toBe(
+      true,
+    ); // the OT device survives
+    expect(
+      JSON.parse(
+        localStorage.getItem("elevadr:detection-configuration:profiles:v3")!,
+      ).length,
+    ).toBe(1);
   });
 
   it("does not hide errors that are not about size", () => {
-    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("storage disabled");
-    });
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("storage disabled");
+      });
     try {
-      expect(() => saveProfileWithinQuota(createEmptyProfile())).toThrow("storage disabled");
+      expect(() => saveProfileWithinQuota(createEmptyProfile())).toThrow(
+        "storage disabled",
+      );
     } finally {
       spy.mockRestore();
     }
   });
 
   it("says what to do when nothing fits", () => {
-    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw Object.assign(new Error("full"), { name: "QuotaExceededError" });
-    });
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw Object.assign(new Error("full"), { name: "QuotaExceededError" });
+      });
     try {
       const profile = createEmptyProfile();
       profile.assets = Array.from({ length: 300 }, (_, i) => asset(i)) as never;
-      expect(() => saveProfileWithinQuota(profile)).toThrow(/Delete saved Contexts/);
+      expect(() => saveProfileWithinQuota(profile)).toThrow(
+        /Delete saved Contexts/,
+      );
     } finally {
       spy.mockRestore();
     }
@@ -129,7 +207,9 @@ describe("another saved Context using most of the shared storage", () => {
     const profile = createEmptyProfile();
     profile.id = `id-${name}`; // the test environment returns the same random id every time
     profile.name = name;
-    profile.assets = Array.from({ length: n }, (_, i) => asset(i, { id: `${name}-${i}` })) as never;
+    profile.assets = Array.from({ length: n }, (_, i) =>
+      asset(i, { id: `${name}-${i}` }),
+    ) as never;
     return profile;
   };
   beforeEach(() => localStorage.clear());
@@ -151,16 +231,24 @@ describe("another saved Context using most of the shared storage", () => {
     expect(result.trimmed!.keptAssets).toBeLessThan(5000);
     expect(result.trimmed!.otherChars).toBeGreaterThan(4_000_000);
     expect(result.profile.assets).toHaveLength(result.trimmed!.keptAssets);
-    expect(describeTrim(result.trimmed!)).toMatch(/other saved Contexts use 4\.\d MB/);
+    expect(describeTrim(result.trimmed!)).toMatch(
+      /other saved Contexts use 4\.\d MB/,
+    );
     // the other Context is untouched
-    expect(storageUsage().profiles.map((p) => p.name).sort()).toEqual(["new capture", "old"]);
+    expect(
+      storageUsage()
+        .profiles.map((p) => p.name)
+        .sort(),
+    ).toEqual(["new capture", "old"]);
   });
 
   it("only refuses when not even a minimal Context fits, and then names who is using the space", () => {
     saveProfile(named("big", 100));
     const key = "elevadr:detection-configuration:profiles:v3";
     const stored = JSON.parse(localStorage.getItem(key)!);
-    stored[0].description = "x".repeat(4_999_000 - JSON.stringify(stored).length); // leave about 1 KB free
+    stored[0].description = "x".repeat(
+      4_999_000 - JSON.stringify(stored).length,
+    ); // leave about 1 KB free
     localStorage.setItem(key, JSON.stringify(stored));
     let message = "";
     try {
@@ -175,10 +263,29 @@ describe("another saved Context using most of the shared storage", () => {
   it("never drops hosts or subnets you added or edited, only observed ones", () => {
     saveProfile(named("old", 20000));
     const profile = named("new capture", 6000);
-    profile.assets.push(asset(777777, { id: "mine", ip: "192.168.7.7", source: "user" }) as never);
+    profile.assets.push(
+      asset(777777, { id: "mine", ip: "192.168.7.7", source: "user" }) as never,
+    );
     profile.segments = [
-      { id: "ys", name: "Plant floor", cidr: "192.168.7.0/24", role: "ot", purdueLevel: "Level 1", addressing: "static", source: "user" },
-      ...Array.from({ length: 3000 }, (_, i) => ({ id: `z${i}`, name: `Observed ${i}`, cidr: `10.9.${i % 250}.0/24`, role: "unknown", purdueLevel: "", addressing: "unknown", source: "zeek", observedCount: i })),
+      {
+        id: "ys",
+        name: "Plant floor",
+        cidr: "192.168.7.0/24",
+        role: "ot",
+        purdueLevel: "Level 1",
+        addressing: "static",
+        source: "user",
+      },
+      ...Array.from({ length: 3000 }, (_, i) => ({
+        id: `z${i}`,
+        name: `Observed ${i}`,
+        cidr: `10.9.${i % 250}.0/24`,
+        role: "unknown",
+        purdueLevel: "",
+        addressing: "unknown",
+        source: "zeek",
+        observedCount: i,
+      })),
     ] as never;
     const result = saveProfileWithinQuota(profile);
     expect(result.profile.assets.some((a) => a.id === "mine")).toBe(true);
@@ -195,7 +302,9 @@ describe("another saved Context using most of the shared storage", () => {
 
   it("freeing space lets the whole Context be saved", () => {
     saveProfile(named("old", 20000));
-    expect(saveProfileWithinQuota(named("new capture", 5000)).trimmed).toBeDefined();
+    expect(
+      saveProfileWithinQuota(named("new capture", 5000)).trimmed,
+    ).toBeDefined();
     localStorage.setItem("elevadr:detection-configuration:profiles:v3", "[]");
     const result = saveProfileWithinQuota(named("new capture", 5000));
     expect(result.trimmed).toBeUndefined();
@@ -209,13 +318,43 @@ describe("removing observed data to free browser storage", () => {
     profile.id = `id-${name}`;
     profile.name = name;
     profile.assets = [
-      ...Array.from({ length: zeekAssets }, (_, i) => asset(i, { id: `${name}-z${i}` })),
-      asset(900001, { id: `${name}-mine`, ip: "192.168.1.50", source: "user", role: "OT", assetType: "PLC" }),
+      ...Array.from({ length: zeekAssets }, (_, i) =>
+        asset(i, { id: `${name}-z${i}` }),
+      ),
+      asset(900001, {
+        id: `${name}-mine`,
+        ip: "192.168.1.50",
+        source: "user",
+        role: "OT",
+        assetType: "PLC",
+      }),
     ] as never;
-    profile.segments = [{ id: "zs", name: "Observed 10.0.0.0/24", cidr: "10.0.0.0/24", role: "unknown", purdueLevel: "", addressing: "unknown", source: "zeek" },
-      { id: "us", name: "Plant floor", cidr: "192.168.1.0/24", role: "ot", purdueLevel: "Level 1", addressing: "static", source: "user" }] as never;
+    profile.segments = [
+      {
+        id: "zs",
+        name: "Observed 10.0.0.0/24",
+        cidr: "10.0.0.0/24",
+        role: "unknown",
+        purdueLevel: "",
+        addressing: "unknown",
+        source: "zeek",
+      },
+      {
+        id: "us",
+        name: "Plant floor",
+        cidr: "192.168.1.0/24",
+        role: "ot",
+        purdueLevel: "Level 1",
+        addressing: "static",
+        source: "user",
+      },
+    ] as never;
     profile.allowedHosts = ["10.9.9.9"];
-    profile.captureScope = { internalIcsOnlyExpected: true, dedicatedOtSensor: false, ipv4OnlyExpected: true };
+    profile.captureScope = {
+      internalIcsOnlyExpected: true,
+      dedicatedOtSensor: false,
+      ipv4OnlyExpected: true,
+    };
     return profile;
   };
   beforeEach(() => localStorage.clear());
@@ -233,20 +372,30 @@ describe("removing observed data to free browser storage", () => {
   it("frees space in storage for the chosen Context only, and leaves the active Context unchanged", () => {
     saveProfile(named("big", 15000));
     saveProfile(named("other", 100)); // saved last, so it is the active one
-    const activeBefore = localStorage.getItem("elevadr:detection-configuration:active:v3");
+    const activeBefore = localStorage.getItem(
+      "elevadr:detection-configuration:active:v3",
+    );
     const before = storageUsage();
     const result = removeObservedDataFromStored("id-big")!;
     const after = storageUsage();
     expect(result.removed).toBe(15001); // 15,000 hosts and the observed segment
     expect(result.freedChars).toBeGreaterThan(3_000_000);
-    expect(before.usedChars - after.usedChars).toBeGreaterThanOrEqual(result.freedChars - 5);
-    expect(after.profiles.find((p) => p.id === "id-other")!.chars).toBe(before.profiles.find((p) => p.id === "id-other")!.chars);
-    expect(localStorage.getItem("elevadr:detection-configuration:active:v3")).toBe(activeBefore);
+    expect(before.usedChars - after.usedChars).toBeGreaterThanOrEqual(
+      result.freedChars - 5,
+    );
+    expect(after.profiles.find((p) => p.id === "id-other")!.chars).toBe(
+      before.profiles.find((p) => p.id === "id-other")!.chars,
+    );
+    expect(
+      localStorage.getItem("elevadr:detection-configuration:active:v3"),
+    ).toBe(activeBefore);
   });
 
   it("makes room so a save that had to be reduced now fits whole", () => {
     saveProfile(named("big", 21000));
-    expect(saveProfileWithinQuota(named("new capture", 5000)).trimmed).toBeDefined();
+    expect(
+      saveProfileWithinQuota(named("new capture", 5000)).trimmed,
+    ).toBeDefined();
     removeObservedDataFromStored("id-big");
     const result = saveProfileWithinQuota(named("another capture", 5000));
     expect(result.trimmed).toBeUndefined();

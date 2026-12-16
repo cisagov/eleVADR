@@ -7,7 +7,7 @@ Caveat: the PCAPs are synthetic and small, and the scenarios are minimal. They s
 ## Result at a glance
 
 | Group | Do they report the same event? | Worst observed ratio (findings : underlying behavior) |
-|---|---|---|
+| --- | --- | --- |
 | 58 / 68 (DHCP) | **Yes, fully**, whenever an unapproved server answers | 3 : 1 (dataset 15), 2 : 1 (dataset 19) |
 | 08 / 10 (zone crossing) | **Yes**, 10 re-reports 08's flows as one aggregate | 4 : 3 pairs (scenario), 10 : 9 pairs (dataset 21) |
 | 40 / 41 (NTP) | **Yes**, when trusted NTP is configured | 3 : 1 host using 2 public servers |
@@ -29,7 +29,6 @@ Caveat: the PCAPs are synthetic and small, and the scenarios are minimal. They s
 ## What this suggests
 
 **Status (2026-12-04): suggestions 1 to 3 are now implemented.** See `backend/integration/finding_correlation.py` (suggestions 1 and 2) and the mirrored-finding merge in `ot_asset_gone_silent.py` (suggestion 3). Results after the change: dataset 15 DHCP 3 findings -> 2 (one a related-not-duplicate static-segment finding, both sharing one `event_group_key`); dataset 19 DHCP 2 -> 1; one silent OT pair 2 findings -> 1; sample 02 zone crossing: 10 findings share one `event_group_key`.
-
 
 1. **58 / 68:** the cleanest win. Stop 58 from emitting the "server activity from unexpected host" finding when 68 is enabled, or tag the findings as related.
 2. **Add a shared "underlying event" key** (for example the source, destination, protocol and time window) to findings, so reports can group related findings across modules. This covers 40/41, 14/43, 09/50 and 08/10 without removing any detector, and it matches the review's "track duplicate findings by underlying event."
