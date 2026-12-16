@@ -77,7 +77,9 @@ function parseInWorker<T>(
     };
     worker.onmessage = (event) => {
       const message = event.data as
-        ChunkMessage | { op: "done" } | { op: "error"; message: string };
+        | ChunkMessage
+        | { op: "done" }
+        | { op: "error"; message: string };
       try {
         if (message.op === "done") {
           const value = assembler.result() as T;

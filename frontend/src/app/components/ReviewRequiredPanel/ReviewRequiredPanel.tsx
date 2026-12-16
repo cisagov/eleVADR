@@ -157,9 +157,11 @@ const LIMIT_LABELS: Record<string, string> = {
 /** Lists the report limited because the capture was very large, e.g. "5,000 of 90,001 hosts". Empty when none were. */
 export function reportLimitSummary(report: ElevadrReport): string[] {
   const provenance = report.arch_insights?.analysis_provenance as
-    Record<string, unknown> | undefined;
+    | Record<string, unknown>
+    | undefined;
   const limits = provenance?.report_limits as
-    Record<string, { total?: number; listed?: number }> | undefined;
+    | Record<string, { total?: number; listed?: number }>
+    | undefined;
   if (!limits || typeof limits !== "object") return [];
   return Object.entries(limits)
     .filter(([, value]) => Number(value?.total) > Number(value?.listed))
@@ -186,7 +188,8 @@ const moduleLabel = (id: string): string => id.replace(/_/g, " ");
  */
 export function unlistedFindingsNotice(report: ElevadrReport): string | null {
   const provenance = report.arch_insights?.analysis_provenance as
-    { report_limits?: { findings?: Record<string, unknown> } } | undefined;
+    | { report_limits?: { findings?: Record<string, unknown> } }
+    | undefined;
   const limit = provenance?.report_limits?.findings as
     | {
         total?: number;
@@ -255,7 +258,8 @@ export function contextMismatchNotice(report: ElevadrReport): string | null {
  */
 export function orientationNotice(report: ElevadrReport): string | null {
   const provenance = report.arch_insights?.analysis_provenance as
-    { orientation_corrected_connections?: number } | undefined;
+    | { orientation_corrected_connections?: number }
+    | undefined;
   const count = Number(provenance?.orientation_corrected_connections);
   if (!Number.isFinite(count) || count <= 0) return null;
   return `${count.toLocaleString()} TCP connection${count === 1 ? " was" : "s were"} picked up mid-connection and recorded backwards (the server as the originator). They were turned around so servers are not mistaken for clients and client ports are not counted as services.`;
@@ -264,7 +268,8 @@ export function orientationNotice(report: ElevadrReport): string | null {
 /** A warning for captures where every packet has the same timestamp, so nothing about timing can be trusted. */
 export function timingNotice(report: ElevadrReport): string | null {
   const provenance = report.arch_insights?.analysis_provenance as
-    { capture_has_no_timing?: boolean } | undefined;
+    | { capture_has_no_timing?: boolean }
+    | undefined;
   if (provenance?.capture_has_no_timing !== true) return null;
   return 'Every packet in this capture has the same timestamp, so it looks stripped or anonymized. Durations, rates and findings that depend on time (for example "within 60 seconds" reset surges, scans, beaconing and baselines) are not meaningful. Use a capture with its original timestamps.';
 }

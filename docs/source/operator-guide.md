@@ -250,7 +250,7 @@ ELEVADR_BACKUP_PASSPHRASE=
 
 Keep real secrets out of source control, release packages, screenshots, logs, and support transcripts.
 
-## Filling in the Detection Context ##
+## Filling in the Detection Context
 
 Everything in the Detection Context is optional. You can run an analysis with it empty. Each item lets
 specific detectors draw stronger conclusions, so fill in what you know and skip what does not apply to your
@@ -276,7 +276,7 @@ network.
   showing only the entries with that problem (for example only the invalid ports). Identical problems are grouped, so 30 segments with the same bad value appear as
   one line followed by the first few segments. A profile cannot be saved while any invalid value remains.
 
-### Where Contexts are stored, and very large captures ###
+### Where Contexts are stored, and very large captures
 
 Saved Contexts are kept in your browser's IndexedDB, which can hold far more than the roughly 5 MB that browser local
 storage allows. A Context that carries tens of thousands of observed hosts is no longer a problem. The first time you
@@ -302,7 +302,7 @@ move is confirmed. Contexts are saved in the background a moment after each chan
 - **More than one browser tab.** Each Context is saved separately, so the most recent save of a Context wins. A tab that was
   already open does not see Contexts saved in another tab until you reload it.
 
-### Watching a long analysis ###
+### Watching a long analysis
 
 Large captures can take a while, and a detector that is working through hundreds of thousands of connections reports
 nothing of its own. While one runs, the progress line under "Running detector modules N/total" shows which module it is,
@@ -314,11 +314,11 @@ number of connections.
 After the detectors finish, the last stage builds the report. On a capture with hundreds of thousands of connections that takes tens of seconds, and the progress line shows it, for example `Summarizing connections: 250,000 of 683,750`. A counter that keeps changing means the server is working. The line does not say how far through that module it is. Cancel
 takes effect when the current module finishes, so on a slow module it can take a moment.
 
-### Disk space for large captures ###
+### Disk space for large captures
 
 Before Zeek starts, eleVADR estimates what the job will write and checks that the drives have it: Zeek's logs (up to the size of the capture), the temporary files used while detectors run (about twice the logs), and the retained copy of the capture. If a drive does not have enough room, the job stops straight away with a message saying how much is needed and how much is free, instead of failing partway through. If only the retained copy does not fit, the analysis goes on and the report notes that the capture was not kept. Free some space, or move the temporary files (`TMPDIR`) or the retained captures (`ELEVADR_STORAGE_ROOT`) to a larger drive. `ELEVADR_DISK_CHECK=off` skips the check.
 
-### Very large captures and memory ###
+### Very large captures and memory
 
 A capture with millions of connections would need tens of gigabytes of memory if every parsed Zeek row were kept in
 memory, because each row costs about 3 KB. eleVADR reads the Zeek logs as a stream instead. Up to
@@ -332,7 +332,7 @@ ends, and folders left behind by a killed process are removed after a day.
 The extra cost is time: reading rows back from disk makes the detector stage roughly a quarter slower on a log that does
 not fit in memory.
 
-### Very large reports ###
+### Very large reports
 
 A flood or scan capture can involve hundreds of thousands of connections and tens of thousands of distinct hosts. The report
 for one such capture was about 77 MB, which is sent to the browser in a single response and held in memory by both ends, and
@@ -411,7 +411,7 @@ if the server stopped. After installing an update, close both console windows ("
 app again with `start_elevadr.bat`, then reload the page. The backend is not reloaded automatically, and an open browser tab
 keeps running the old page until it is reloaded.
 
-## Reviewing results ##
+## Reviewing results
 
 eleVADR is a screening aid. It processes one passive capture and reports what it observed and what the
 selected detectors flagged. It does not produce a security score, and its output is not a verdict on your
@@ -429,7 +429,7 @@ security. You are expected to judge every result against what you expect on your
 - **Unexpected activity is the signal that matters most.** Anything you did not expect, whether or not a detector
   flagged it, is a reason for additional review or a more thorough security evaluation.
 
-## Industrial protocols that need extra Zeek packages (ICSNPP) ##
+## Industrial protocols that need extra Zeek packages (ICSNPP)
 
 Stock Zeek understands Modbus/TCP and DNP3. It does **not** understand S7comm, EtherNet/IP and CIP, BACnet, or MMS
 (ICCP/IEC 61850). Those come from the open-source ICSNPP packages for Zeek. eleVADR works without them, but it
@@ -437,7 +437,7 @@ Stock Zeek understands Modbus/TCP and DNP3. It does **not** understand S7comm, E
 "unknown" or by port number), and the detectors that need the protocol logs have nothing to read.
 
 | Protocol | Zeek package | Log files eleVADR reads | Detection modules that need it |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Siemens S7comm | `icsnpp-s7comm` | `s7comm.log` | `s7comm_unauthorized_write_stop`, `plc_program_logic_firmware_update`, `engineering_workstation_control_burst`, `ics_protocol_error_spike`, and the timing modules (`polling_cadence_disruption`, `controller_communication_jitter`, `ot_asset_gone_silent`) when polling happens inside one long session |
 | EtherNet/IP and CIP | `icsnpp-enip` | `enip.log`, `cip.log` | `enip_cip_write_session_abuses`, `plc_program_logic_firmware_update`, `engineering_workstation_control_burst`, `ics_protocol_error_spike`, and the same timing modules |
 | BACnet | `icsnpp-bacnet` | `bacnet.log`, `bacnet_discovery.log` | `bacnet_discovery_anomalies` |
@@ -469,7 +469,7 @@ Coverage panel no longer lists it as `insufficient_inputs`. The packages are thi
 release schedule: check that the versions you install support your Zeek version, and test them before relying on
 them. This guide has not been verified against a custom image.
 
-## Reading detector coverage ##
+## Reading detector coverage
 
 eleVADR assumes you know which protocols and services your network uses and that you select the
 detection modules that apply. A module that reports no findings has either looked at relevant traffic and

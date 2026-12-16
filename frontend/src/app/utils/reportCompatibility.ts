@@ -402,7 +402,8 @@ function capDeviceServiceLists(modules: Modules, warnings: string[]): void {
     if (!Array.isArray(names) || names.length <= MAX_DEVICE_SERVICE_NAMES)
       return;
     const totalKey = `${listKey}_total` as
-      "incoming_services_total" | "sent_services_total";
+      | "incoming_services_total"
+      | "sent_services_total";
     const total = Number(device[totalKey]);
     device[totalKey] =
       Number.isFinite(total) && total > names.length ? total : names.length;

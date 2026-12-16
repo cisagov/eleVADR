@@ -1,4 +1,4 @@
-# Installation and Deployment #
+# Installation and Deployment
 
 eleVADR is designed to be capable of running in sensitive,
 air-gapped critical infrastructure networks.
@@ -11,7 +11,7 @@ are covered in the [Operator Guide](operator-guide.md).
 
 ---
 
-## Prerequisites ##
+## Prerequisites
 
 Install these once per workstation:
 
@@ -40,7 +40,7 @@ docker info
 
 ---
 
-## Automated setup ##
+## Automated setup
 
 Both scripts tell you what the next step will do and wait for a key press
 before doing it (press any key to continue, or Q to quit). Quitting changes
@@ -48,7 +48,7 @@ nothing further, and running the script again continues where it stopped.
 Use `-Yes` (Windows) or `--yes` (Linux) to skip the key presses for
 unattended runs.
 
-### Windows ###
+### Windows
 
 On a new Windows computer, copy the eleVADR folder to it and double-click
 `Setup_eleVADR.bat` (it runs `Install-eleVADR.ps1`). The script:
@@ -90,7 +90,7 @@ The script cannot work around locked-down machines: if software installation
 is blocked by policy, ask IT to install Python 3.12, Node.js 22 and Docker
 Desktop, then run it again. The manual steps below always work.
 
-### Linux ###
+### Linux
 
 Linux support is newer and less exercised than Windows. Copy the eleVADR
 folder to the computer and, from inside it, run:
@@ -141,9 +141,9 @@ regression gates have only Windows versions today.
 
 ---
 
-## Fresh clone setup ##
+## Fresh clone setup
 
-### 1. Clone the repository ###
+### 1. Clone the repository
 
 Clone into a short path that is **not** inside a cloud-synced folder
 such as OneDrive. Syncing `node_modules` and the Docker-related files
@@ -160,7 +160,7 @@ If you use a Python virtual environment, create and activate it in
 this shell first. The launcher windows inherit the shell's
 environment, so use the same shell for both scripts below.
 
-### 2. Run first-run setup (once) ###
+### 2. Run first-run setup (once)
 
 From the repository root:
 
@@ -189,7 +189,7 @@ which step to fix. It performs these steps:
 It is safe to run again on an initialized installation. Existing users
 are detected and the administrator prompt is skipped.
 
-### 3. Pre-pull the Zeek image (optional) ###
+### 3. Pre-pull the Zeek image (optional)
 
 If you do not have a native Zeek installation, pull the Docker image
 now so the first PCAP analysis does not depend on network access:
@@ -198,7 +198,7 @@ now so the first PCAP analysis does not depend on network access:
 .\prepare_zeek_runtime.bat
 ```
 
-### 4. Start eleVADR ###
+### 4. Start eleVADR
 
 ```powershell
 .\start_elevadr.bat
@@ -220,7 +220,7 @@ Invoke-RestMethod http://127.0.0.1:8765/health     # status only without a sign-
 python -m backend.runtime.zeek_runtime describe    # the Zeek runtime that will be used
 ```
 
-### 5. Validate the installation (optional) ###
+### 5. Validate the installation (optional)
 
 ```powershell
 .\validate_clean_install.bat
@@ -232,7 +232,7 @@ tests, so it takes noticeably longer than the other steps.
 
 ---
 
-## What a fresh clone does not contain ##
+## What a fresh clone does not contain
 
 The repository holds source code only. Everything below is created on
 each machine and is intentionally excluded from git.
@@ -251,7 +251,7 @@ values that point the frontend at the local backend on port 8765. It
 only needs editing if the backend port changes. If you change it,
 restart the frontend.
 
-### Keep the environment file and the database together ###
+### Keep the environment file and the database together
 
 MongoDB applies its root credentials only when the data volume is
 first created. If `.elevadr-platform.env` is deleted and regenerated
@@ -260,7 +260,7 @@ credentials will not match the existing database and the backend will
 fail to authenticate. Keep the file, or restore from a backup into a
 fresh setup as described below.
 
-### Moving to a new clone or machine ###
+### Moving to a new clone or machine
 
 A new clone starts with an empty database and an empty `storage/`
 folder. To carry over users, reports, and retained PCAPs:
@@ -290,7 +290,7 @@ restore); see the [Operator Guide](operator-guide.md).
 
 ---
 
-## Daily operation ##
+## Daily operation
 
 | Task | Command |
 | --- | --- |
@@ -315,7 +315,7 @@ volume.
 
 ---
 
-## Docker Compose ##
+## Docker Compose
 
 `docker-compose.yml` defines only the local MongoDB service, bound to
 `127.0.0.1`. The helper scripts start MongoDB with
@@ -333,7 +333,7 @@ organization's root certificate and install it on the computer (`certutil -addst
 PowerShell, or `update-ca-certificates` on Linux), then run setup again. Setup never turns certificate checking off. Once the
 certificate is installed, the Python, web and uv package steps use the system certificate store as well.
 
-## Troubleshooting ##
+## Troubleshooting
 
 **The preflight rejects Node.js.** The frontend requires Node 22.22.3
 or newer within the Node 22 line. Install a supported 22.x release.

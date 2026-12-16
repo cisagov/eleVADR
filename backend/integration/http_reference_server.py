@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 import uuid
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 from email.parser import BytesFeedParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,7 +55,7 @@ from backend.integration.local_files import (
     validate_capture,
     validate_report_file,
 )
-from backend.integration.multipart_stream import MultipartError, parse_multipart
+from backend.integration.multipart_stream import parse_multipart
 
 # Analysis and discovery jobs run through this bounded pool (see job_pool.py for the settings).
 _JOB_POOL = JobPool.from_env()

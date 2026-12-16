@@ -273,7 +273,10 @@ as_root() { return 1; }
 reexec_with_docker_group > /dev/null 2>&1
 contains "a failed usermod says why" "$DOCKER_PERMISSION_WHY" "failed"
 ORIGINAL_DIE="$(declare -f die)"
-die() { printf '%s\n' "$*"; return 1; }
+die() {
+  printf '%s\n' "$*"
+  return 1
+}
 DOCKER_PERMISSION_WHY="the test reason"
 OUT="$(die_docker_permission)"
 contains "the stop message includes the reason" "$OUT" "(the test reason)"
@@ -303,7 +306,11 @@ rm -f "$TMP/socket.events"
 stat() {
   if [[ -e $TMP/restarted ]]; then echo docker; else echo root; fi
 }
-as_root() { ev "root:$*"; [[ $* == "systemctl restart docker" ]] && touch "$TMP/restarted"; return 0; }
+as_root() {
+  ev "root:$*"
+  [[ $* == "systemctl restart docker" ]] && touch "$TMP/restarted"
+  return 0
+}
 fix_docker_socket_group > /dev/null 2>&1
 check "a restart that fixes it needs no chgrp" "$(grep -c chgrp "$TMP/socket.events" || true)" "0"
 rm -f "$TMP/socket.events" "$TMP/restarted"
@@ -348,7 +355,10 @@ CPUINFO_FILE="$TMP/cpu_avx"
 check "avx in the CPU flags is detected" "$(cpu_has_avx && echo yes || echo no)" "yes"
 CPUINFO_FILE="$TMP/cpu_noavx"
 check "a CPU without avx is detected" "$(cpu_has_avx && echo yes || echo no)" "no"
-docker() { [[ $1 == logs ]] && echo "mongod: Illegal instruction"; return 0; }
+docker() {
+  [[ $1 == logs ]] && echo "mongod: Illegal instruction"
+  return 0
+}
 OUT="$(explain_mongodb_failure 2>&1)"
 contains "the container's own log is shown" "$OUT" "Illegal instruction"
 contains "a missing avx is explained for virtual machines" "$OUT" "set the CPU type to 'host'"
@@ -368,7 +378,10 @@ LOG_TEXT="exec /usr/local/bin/docker-entrypoint: operation not permitted"
 docker() {
   case "$1" in
     logs) echo "$LOG_TEXT" ;;
-    compose) shift; echo "$*" ;;
+    compose)
+      shift
+      echo "$*"
+      ;;
   esac
 }
 check "the 'operation not permitted' log is recognised" "$(mongodb_blocked_by_no_new_privileges && echo yes || echo no)" "yes"
