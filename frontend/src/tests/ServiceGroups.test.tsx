@@ -183,3 +183,60 @@ describe("ports that only received unanswered attempts", () => {
     expect(screen.queryByText(/Unanswered probes/)).not.toBeInTheDocument();
   });
 });
+
+describe("a service with no port, such as an ICMP message", () => {
+  function reportWithIcmp() {
+    const report = createMockReport();
+    report.modules.service_count_panel = {
+      service_count: 2,
+      service_connections_count: {
+        known_services: [
+          { name: "icmp/timestamp-request", port: null, count: 42 },
+          { name: "dns", port: 53, count: 5 },
+        ],
+        unknown_services: {},
+      },
+    };
+    return report;
+  }
+
+  it("is listed with its count and a dash for the port, and offers no port filter", () => {
+    const report = reportWithIcmp();
+    render(
+      <ServiceInventoryPanel
+        serviceCount={report.modules.service_count_panel}
+        otServices={[]}
+        implicatedCount={0}
+        filters={[]}
+        onFilter={vi.fn()}
+        onSelect={vi.fn()}
+      />,
+    );
+    const row = screen.getByText("icmp/timestamp-request").closest("tr")!;
+    expect(within(row).getByText("42")).toBeInTheDocument();
+    expect(within(row).getByText("—")).toBeInTheDocument();
+    expect(
+      within(row).queryByRole("button", { name: /by this port/i }),
+    ).toBeNull();
+    const dns = screen.getByText("dns").closest("tr")!;
+    expect(within(dns).getByText("53")).toBeInTheDocument();
+    // the check above is meaningful: a real port does get a filter button
+    expect(
+      within(dns).getByRole("button", { name: /by this port/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the service in the shared list with no port", () => {
+    const entry = allServices(reportWithIcmp()).find(
+      (service) => service.name === "icmp/timestamp-request",
+    );
+    expect(entry).toEqual({
+      name: "icmp/timestamp-request",
+      port: null,
+      count: 42,
+    });
+    expect(
+      findService(reportWithIcmp(), "icmp/timestamp-request")?.port,
+    ).toBeNull();
+  });
+});

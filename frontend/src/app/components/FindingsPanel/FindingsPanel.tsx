@@ -374,6 +374,9 @@ export function deriveFindings(report: ElevadrReport): DerivedFinding[] {
   return derived;
 }
 
+/** Most "service exposure" entries made from one risk category. Older reports can list tens of thousands of services. */
+export const MAX_RISK_FINDINGS_PER_CATEGORY = 200;
+
 function computeFindings(report: ElevadrReport): DerivedFinding[] {
   const findings: DerivedFinding[] = [];
   const detectorFindings = report.arch_insights?.detector_findings;
@@ -468,7 +471,27 @@ function computeFindings(report: ElevadrReport): DerivedFinding[] {
           : /low/.test(normalized)
             ? "low"
             : "info";
-    services.forEach((service) =>
+    const shown = services.slice(0, MAX_RISK_FINDINGS_PER_CATEGORY);
+    if (services.length > shown.length)
+      findings.push({
+        id: `risk:${risk}:more`,
+        severity: "info",
+        title: `${risk} service exposure: ${(services.length - shown.length).toLocaleString()} more services not listed`,
+        summary: `${services.length.toLocaleString()} services are associated with the ${risk} risk category; the first ${shown.length.toLocaleString()} are listed. A port scan or a very busy host can make this list very long.`,
+        evidence: "Service risk classification",
+        remediation: remediationFor("service", risk),
+        confidence: "contextual",
+        detectionBasis: "report classification",
+        inference: `${services.length.toLocaleString()} services are categorized by the report as ${risk}.`,
+        observedEvidence: [
+          `Services in this category: ${services.length.toLocaleString()}`,
+        ],
+        contextEvidence: [
+          "This summary stands for service-risk classifications that were left out to keep the report usable.",
+        ],
+        suppressionGuidance: [],
+      });
+    shown.forEach((service) =>
       findings.push({
         id: `risk:${risk}:${service}`,
         severity,

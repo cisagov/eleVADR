@@ -22,6 +22,10 @@ def test_operator_guide_tracks_current_platform_workflows() -> None:
         "Analysis History",
         "Report Comparison",
         "Read Only",
+        "icsnpp-s7comm",
+        "icsnpp-enip",
+        "icsnpp-bacnet",
+        "insufficient_inputs",
     ]
     for token in required:
         assert token in guide

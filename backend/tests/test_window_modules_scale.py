@@ -35,8 +35,14 @@ def _context(**kwargs):
     return AnalysisContext(**kwargs)
 
 
+# Fields added after the reference version was frozen (fan-out grouping); everything else must still match exactly.
+_ADDED_METADATA = {"sources"}
+_ADDED_METRICS = {"ungrouped_findings"}
+
+
 def _digest(result):
-    return [(f.title, f.summary, f.devices, f.services, f.timestamps, f.metadata, f.flows) for f in result.findings], result.metrics
+    findings = [(f.title, f.summary, f.devices, f.services, f.timestamps, {k: v for k, v in f.metadata.items() if k not in _ADDED_METADATA}, f.flows) for f in result.findings]
+    return findings, {k: v for k, v in result.metrics.items() if k not in _ADDED_METRICS}
 
 
 def test_tcp_reset_matches_the_reference_on_random_traffic():

@@ -8,11 +8,13 @@ analysis.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import functools
 import json
+import marshal
 import os
 from datetime import datetime, timezone
 from ipaddress import ip_address
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 from uuid import uuid4
 
 
@@ -26,6 +28,11 @@ DEFAULT_MAX_CONNECTIONS = 20_000
 DEFAULT_MAX_DEVICES = 5_000
 DEFAULT_MAX_PATHS = 2_000
 DEFAULT_MAX_FINDINGS_MB = 8
+MAX_OMITTED_MODULES_LISTED = 8
+PROGRESS_EVERY_ROWS = 25_000
+# A device lists the services it used or offered. A scan or a honeypot can make that tens of thousands of names per device, which a
+# browser cannot show or even load, so only the busiest are listed and the device says how many there were in all.
+MAX_DEVICE_SERVICES = 500
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4}
 
 
@@ -54,6 +61,42 @@ def _stable_json_key(value: Any) -> str:
     return json.dumps(_stable_json_value(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
+@functools.total_ordering
+class _LazyRowKey:
+    """The last tie-breaker of a connection's sort key: the row as normalized JSON, built only if it is ever compared.
+
+    Two connections almost never agree on time, uid, addresses, ports, protocol and service, so for a capture with
+    hundreds of thousands of rows building this string for every row was most of the time spent making the report.
+    The row is kept as compact bytes (a fraction of a dict's memory) and turned back into the string on demand, so
+    the order is exactly what comparing the strings up front would give."""
+
+    __slots__ = ("_packed", "_text")
+
+    def __init__(self, row: Mapping[str, Any]) -> None:
+        self._text: str | None = None
+        try:
+            self._packed: bytes | None = marshal.dumps(dict(row))
+        except ValueError:  # a value marshal cannot hold: fall back to building the string now
+            self._packed = None
+            self._text = _stable_json_key(row)
+
+    def _key(self) -> str:
+        if self._text is None:
+            assert self._packed is not None
+            self._text = _stable_json_key(marshal.loads(self._packed))
+        return self._text
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _LazyRowKey) and self._key() == other._key()
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, _LazyRowKey):
+            return NotImplemented
+        return self._key() < other._key()
+
+    __hash__ = None  # type: ignore[assignment]
+
+
 def _connection_sort_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
     timestamp = _float(row.get("timestamp"))
     return (
@@ -65,8 +108,28 @@ def _connection_sort_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
         _int(row.get("destination_port")),
         _text(row.get("protocol")),
         _text(row.get("service")),
-        _stable_json_key(row),
+        _LazyRowKey(row),
     )
+
+
+# A finding names the services, ports and devices it involves. A detector that lists every one it saw makes a scan into a
+# finding with tens of thousands of entries, and every service on it becomes a "service exposure" row in the report. These
+# lists are cut to what a reader can use; the finding records how many there were.
+MAX_FINDING_LIST_ITEMS = {"services": 50, "ports": 500, "devices": 200, "connection_pairs": 200, "subnets": 100, "flows": 100, "timestamps": 100, "tags": 50}
+
+
+def _cap_finding_lists(finding: dict[str, Any]) -> dict[str, Any]:
+    cut: dict[str, int] = {}
+    for name, limit in MAX_FINDING_LIST_ITEMS.items():
+        values = finding.get(name)
+        if isinstance(values, list) and len(values) > limit:
+            cut[name] = len(values)
+            finding[name] = values[:limit]
+    if cut:
+        metadata = dict(finding["metadata"]) if isinstance(finding.get("metadata"), Mapping) else {}
+        metadata["truncated_lists"] = cut
+        finding["metadata"] = metadata
+    return finding
 
 
 def _stable_module_results(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -75,17 +138,18 @@ def _stable_module_results(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, 
         row = dict(raw)
         findings = row.get("findings")
         if isinstance(findings, list):
-            row["findings"] = sorted((dict(item) if isinstance(item, Mapping) else item for item in findings), key=_stable_json_key)
+            row["findings"] = sorted((_cap_finding_lists(dict(item)) if isinstance(item, Mapping) else item for item in findings), key=_stable_json_key)
         stable.append(row)
     return sorted(stable, key=lambda row: (_text(row.get("module_id")), _stable_json_key(row)))
 
-def _limit_findings(module_results: list[dict[str, Any]], budget_mb: int) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
+def _limit_findings(module_results: list[dict[str, Any]], budget_mb: int) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Keep the findings within a size budget, most severe first and spread across modules.
 
     Every finding is carried twice in the report (flattened and inside each module result), and a flood can make each
     module emit thousands, which makes the report too large for a browser to load. Under the budget nothing changes.
     Over it, findings are kept in severity order (round-robin across modules within a severity) until the budget is
-    used; a module that lost findings records ``findings_total``, and the limit is recorded for the report to state.
+    used; a module that lost findings records ``findings_total``, and the limit is recorded for the report to state,
+    together with what was left out (by severity, and by the detectors that lost the most).
     """
     count = sum(len(r["findings"]) for r in module_results if isinstance(r.get("findings"), list))
     if not budget_mb or count < 500:
@@ -112,6 +176,8 @@ def _limit_findings(module_results: list[dict[str, Any]], budget_mb: int) -> tup
         used += size
         keep.add((m_index, position))
     limited: list[dict[str, Any]] = []
+    omitted_by_severity: Counter[str] = Counter()
+    omitted_by_module: dict[str, Counter[str]] = {}
     for m_index, row in enumerate(module_results):
         findings = row.get("findings")
         if not isinstance(findings, list):
@@ -121,8 +187,26 @@ def _limit_findings(module_results: list[dict[str, Any]], budget_mb: int) -> tup
         new_row["findings"] = [item for position, item in enumerate(findings) if (m_index, position) in keep]
         if len(new_row["findings"]) < len(findings):
             new_row["findings_total"] = len(findings)
+            module_id = _text(row.get("module_id"), "unknown")
+            for position, item in enumerate(findings):
+                if (m_index, position) in keep:
+                    continue
+                severity = _text(item.get("severity") if isinstance(item, Mapping) else "").lower()
+                severity = severity if severity in _SEVERITY_RANK else "unrated"
+                omitted_by_severity[severity] += 1
+                omitted_by_module.setdefault(module_id, Counter())[severity] += 1
         limited.append(new_row)
-    return limited, {"total": count, "listed": len(keep)}
+    ranked_modules = sorted(omitted_by_module.items(), key=lambda item: (-sum(item[1].values()), item[0]))
+    return limited, {
+        "total": count,
+        "listed": len(keep),
+        "omitted_by_severity": {name: omitted_by_severity[name] for name in [*_SEVERITY_RANK, "unrated"] if omitted_by_severity[name]},
+        "omitted_by_module": [
+            {"module_id": module_id, "count": sum(counts.values()), "by_severity": {n: counts[n] for n in [*_SEVERITY_RANK, "unrated"] if counts[n]}}
+            for module_id, counts in ranked_modules[:MAX_OMITTED_MODULES_LISTED]
+        ],
+        "omitted_module_count": len(ranked_modules),
+    }
 
 
 def _text(value: Any, default: str = "") -> str:
@@ -143,6 +227,7 @@ def _float(value: Any) -> float | None:
         return None
 
 
+@functools.lru_cache(maxsize=200_000)
 def _public(ip: str) -> bool:
     try:
         obj = ip_address(ip)
@@ -176,9 +261,39 @@ def _service_name(row: Mapping[str, Any]) -> str:
     service = _text(row.get("service"))
     if service and service != "-":
         return service
+    if _is_icmp(row):
+        return _icmp_service(row)
     port = _int(row.get("destination_port"))
     proto = _text(row.get("protocol"), "tcp")
     return f"{proto}/{port}" if port else proto or "unknown"
+
+
+# Zeek records an ICMP message's type (and code) in the port fields of conn.log, so they are not ports. Named by the
+# message's type, from the originator's side.
+_ICMP_V4_TYPES = {
+    0: "echo-reply", 3: "destination-unreachable", 4: "source-quench", 5: "redirect", 8: "echo-request", 9: "router-advertisement",
+    10: "router-solicitation", 11: "time-exceeded", 12: "parameter-problem", 13: "timestamp-request", 14: "timestamp-reply",
+    15: "information-request", 16: "information-reply", 17: "address-mask-request", 18: "address-mask-reply",
+}
+_ICMP_V6_TYPES = {
+    1: "destination-unreachable", 2: "packet-too-big", 3: "time-exceeded", 4: "parameter-problem", 128: "echo-request",
+    129: "echo-reply", 130: "multicast-listener-query", 131: "multicast-listener-report", 133: "router-solicitation",
+    134: "router-advertisement", 135: "neighbor-solicitation", 136: "neighbor-advertisement", 137: "redirect",
+}
+
+
+def _icmp_service(row: Mapping[str, Any]) -> str:
+    """``icmp/echo-request``, ``icmp/timestamp-request``, ... or ``icmp/type-N`` for a type with no common name."""
+    message_type = _int(row.get("source_port"), -1)
+    if message_type < 0:
+        return "icmp"
+    ipv6 = ":" in _text(row.get("source_ip")) or ":" in _text(row.get("destination_ip"))
+    name = (_ICMP_V6_TYPES if ipv6 else _ICMP_V4_TYPES).get(message_type)
+    return f"icmp/{name or f'type-{message_type}'}"
+
+
+def _is_icmp(row: Mapping[str, Any]) -> bool:
+    return _text(row.get("protocol")).lower() in {"icmp", "icmp6", "ipv6-icmp"}
 
 
 def _asset_index(profile: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -226,6 +341,13 @@ def _is_ot_asset(asset: Mapping[str, Any] | None, segment_roles: Mapping[str, st
         or any(token in role for token in ("plc", "rtu", "scada", "controller", "control system"))
         or any(token in asset_type for token in ("plc", "hmi", "rtu", "controller", "ics", "ot"))
     )
+
+
+def _top_services(counts: Mapping[str, int], skip: set[str]) -> tuple[list[str], int]:
+    """The services a device used, busiest first and capped, and how many there were in all (not counting ``skip``)."""
+    names = [name for name in counts if name not in skip]
+    names.sort(key=lambda name: (-counts[name], name))
+    return names[:MAX_DEVICE_SERVICES], len(names)
 
 
 def _device(ip: str, asset: Mapping[str, Any] | None, incoming: Iterable[str], outgoing: Iterable[str], segment_roles: Mapping[str, str]) -> dict[str, Any]:
@@ -286,6 +408,7 @@ def build_elevadr_report(
     zeek_log_types: Mapping[str, int] | None = None,
     zeek_runtime: str | None = None,
     detector_modules_requested: int | None = None,
+    progress: Callable[[str, int | None, str, str | None], None] | None = None,
 ) -> dict[str, Any]:
     # The connections are read in a single pass and never copied or sorted as a whole, so a capture with millions of
     # connections costs memory only for the totals and for the (limited) list that goes into the report.
@@ -318,7 +441,7 @@ def build_elevadr_report(
                     if service:
                         risk_services[severity].add(str(service))
 
-    limits: dict[str, dict[str, int]] = {}  # lists that were limited, reported in the provenance
+    limits: dict[str, dict[str, Any]] = {}  # lists that were limited, reported in the provenance
     if findings_limit:
         limits["findings"] = findings_limit
     finding_devices = {str(device) for finding in module_findings for device in (finding.get("devices") or []) if device}
@@ -328,8 +451,8 @@ def build_elevadr_report(
     service_counts: Counter[tuple[str, int]] = Counter()
     answered_services: set[str] = set()
     state_counts: Counter[str] = Counter()
-    host_incoming: defaultdict[str, set[str]] = defaultdict(set)
-    host_outgoing: defaultdict[str, set[str]] = defaultdict(set)
+    host_incoming: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    host_outgoing: defaultdict[str, Counter[str]] = defaultdict(Counter)
     host_traffic: Counter[str] = Counter()
     hosts: set[str] = set(asset_by_ip)
     total_connections = 0
@@ -344,24 +467,30 @@ def build_elevadr_report(
     outbound_counts: Counter[tuple[str, str, int, str]] = Counter()
     cross_counts: Counter[tuple[str, str, int, str]] = Counter()
 
+    expected_connections = len(connections)
     for row in connections:
+        if progress is not None and total_connections and total_connections % PROGRESS_EVERY_ROWS == 0:
+            # A capture with hundreds of thousands of connections takes a while here; say so, and let a cancel through.
+            progress("building-report", 98, "Building eleVADR JSON report…", f"Summarizing connections: {total_connections:,} of {expected_connections:,}")
         src = _text(row.get("source_ip"))
         dst = _text(row.get("destination_ip"))
-        sport = _int(row.get("source_port")) or None
-        dport = _int(row.get("destination_port")) or None
+        icmp = _is_icmp(row)
+        # An ICMP message has no ports (Zeek stores its type and code there), so none are reported for it.
+        sport = None if icmp else _int(row.get("source_port")) or None
+        dport = None if icmp else _int(row.get("destination_port")) or None
         service = _service_name(row)
         proto = _text(row.get("protocol")) or None
         state = _text(row.get("zeek_state")) or None
         if src:
             hosts.add(src)
-            host_outgoing[src].add(service)
+            host_outgoing[src][service] += 1
             host_traffic[src] += 1
         if dst:
             hosts.add(dst)
-            host_incoming[dst].add(service)
+            host_incoming[dst][service] += 1
             host_traffic[dst] += 1
-        if dport:
-            service_counts[(service, dport)] += 1
+        if dport or icmp:
+            service_counts[(service, dport or 0)] += 1
             if not (proto == "tcp" and state in UNANSWERED_TCP_STATES):
                 answered_services.add(service)
         if state:
@@ -434,7 +563,7 @@ def build_elevadr_report(
         elif name in unnamed_service_names:
             unknown_services[name] = unknown_services.get(name, 0) + count
         else:
-            known_services.append({"name": name, "port": port, "count": count})
+            known_services.append({"name": name, "port": port or None, "count": count})
 
     ot_devices: list[dict[str, Any]] = []
     it_devices: list[dict[str, Any]] = []
@@ -442,7 +571,7 @@ def build_elevadr_report(
     host_class = {ip: ("edge" if _public(ip) else "ot" if _is_ot_asset(asset_by_ip.get(ip), segment_roles) else "it") for ip in hosts}
     class_totals = Counter(host_class.values())
     # Hosts in the Detection Context asset list are listed even with no traffic; say how many were actually seen.
-    observed_hosts = {ip for ip in hosts if host_incoming.get(ip) or host_outgoing.get(ip)}
+    observed_hosts = {ip for ip in hosts if host_traffic.get(ip)}
     listed_hosts = sorted(hosts)
     max_devices = _limit("ELEVADR_REPORT_MAX_DEVICES", DEFAULT_MAX_DEVICES)
     if max_devices and len(listed_hosts) > max_devices:
@@ -459,9 +588,22 @@ def build_elevadr_report(
             )[:max_devices]
         )
         limits["devices"] = {"total": len(hosts), "listed": len(listed_hosts)}
+    device_services_total = device_services_listed = 0
     for ip in listed_hosts:
-        device = _device(ip, asset_by_ip.get(ip), host_incoming[ip], host_outgoing[ip], segment_roles)
+        # Ports that only ever received unanswered attempts are probes, not services (see the service counts), so they are
+        # not listed on the devices either.
+        incoming, incoming_total = _top_services(host_incoming.get(ip, {}), probed_service_names)
+        outgoing, outgoing_total = _top_services(host_outgoing.get(ip, {}), probed_service_names)
+        device = _device(ip, asset_by_ip.get(ip), incoming, outgoing, segment_roles)
+        device_services_total += incoming_total + outgoing_total
+        device_services_listed += len(incoming) + len(outgoing)
+        if incoming_total > len(incoming):
+            device["incoming_services_total"] = incoming_total
+        if outgoing_total > len(outgoing):
+            device["sent_services_total"] = outgoing_total
         {"edge": edge_devices, "ot": ot_devices, "it": it_devices}[host_class[ip]].append(device)
+    if device_services_total > device_services_listed:
+        limits["device_services"] = {"total": device_services_total, "listed": device_services_listed}
 
     cross_lines = [
         {"src_endpoint.ip": src, "dst_endpoint.ip": dst, "dst_endpoint.port": port, "service.name": service, "count": count}

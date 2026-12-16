@@ -42,6 +42,19 @@ from backend.integration.detector_runtime import ensure_detector_package
 from backend.integration.pcap_analysis import analyze_pcap_to_report, analyze_zeek_evidence_to_report
 from backend.integration.context_discovery import discover_context_with_retained_evidence
 from backend.integration.job_pool import JobPool, JobQueueFull
+from backend.integration import native_dialog
+from backend.runtime.capture_limits import InsufficientDiskSpace
+from backend.integration.local_files import (
+    LocalFileError,
+    link_or_copy,
+    list_directory,
+    list_roots,
+    local_files_enabled,
+    kind_of,
+    parse_allowed_folders,
+    validate_capture,
+    validate_report_file,
+)
 from backend.integration.multipart_stream import MultipartError, parse_multipart
 
 # Analysis and discovery jobs run through this bounded pool (see job_pool.py for the settings).
@@ -70,6 +83,10 @@ AUTH_PASSWORD_PATH = "/auth/password"
 USERS_PATH = "/api/v1/users"
 REPORTS_PATH = "/api/v1/reports"
 CAPTURES_PATH = "/api/v1/captures"
+LOCAL_FILES_PATH = "/api/v1/local-files"
+LOCAL_PICK_PATH = "/api/v1/local-files/pick"
+LOCAL_REPORT_PATH = "/api/v1/local-files/report"
+DISCOVERY_LOCAL_PATH = "/api/v1/pcap-context-discovery/local"
 AUDIT_PATH = "/api/v1/audit"
 STORAGE_PATH = "/api/v1/storage"
 CONTEXT_PROFILES_PATH = "/api/v1/context-profiles"
@@ -79,6 +96,22 @@ TOPOLOGY_COMPARISONS_PATH = "/api/v1/topology-comparisons"
 _AUTH_SERVICE: Any = None
 _REPORT_STORE: Any = None
 _CAPTURE_STORE: Any = None
+# Set at start-up (see main): whether the interface may browse this computer's folders and open a capture in place.
+_LOCAL_FILES_ENABLED = False
+# Folders an administrator allows (ELEVADR_LOCAL_FILES_FOLDERS). Empty means any folder on this computer.
+_LOCAL_FILES_FOLDERS: tuple[Path, ...] = ()
+_BOUND_TO_LOOPBACK = False
+
+
+def _local_files_scope() -> str:
+    return "allowed" if _LOCAL_FILES_FOLDERS else "anywhere"
+
+
+def _native_dialog_usable() -> bool:
+    """The system's own file dialog may be shown only for a backend that listens on this computer only, with no folder
+    allow-list: on a shared server it would appear on the server's screen, not the user's, and could not be limited to
+    the allowed folders."""
+    return _LOCAL_FILES_ENABLED and not _LOCAL_FILES_FOLDERS and _BOUND_TO_LOOPBACK and native_dialog.available()
 _AUDIT_STORE: Any = None
 _CONTEXT_PROFILE_STORE: Any = None
 _TOPOLOGY_QUERY_STORE: Any = None
@@ -345,7 +378,7 @@ def _public_error(exc: BaseException, fallback: str = GENERIC_FAILURE) -> str:
     if isinstance(exc, (RuntimeError, ValueError)):
         text = str(exc).strip()
         line = text.splitlines()[0] if text else ""
-        line = _PATH_IN_MESSAGE.sub("<path>", line)[:300]
+        line = _PATH_IN_MESSAGE.sub("<path>", line)[:500]
         return line or fallback
     return fallback
 
@@ -809,6 +842,9 @@ def _run_analysis_job(
         _analysis_job_update(job_id, status="failed", stage="failed", progress=None, message=str(exc), detail=None, error="evidence_mismatch")
     except EvidenceRuntimeMismatch as exc:
         _analysis_job_update(job_id, status="failed", stage="failed", progress=None, message=str(exc), detail=None, error="evidence_runtime_mismatch")
+    except InsufficientDiskSpace as exc:
+        logger.warning("PCAP analysis job %s stopped for lack of disk space: %s", job_id, exc)
+        _analysis_job_update(job_id, status="failed", stage="failed", progress=None, message=_public_error(exc), detail=None, error="insufficient_disk_space")
     except RuntimeError as exc:
         logger.warning("PCAP analysis job %s failed: %s", job_id, exc)
         _analysis_job_update(job_id, status="failed", stage="failed", progress=None, message=_public_error(exc), detail=None, error="zeek_unavailable")
@@ -827,6 +863,24 @@ def _run_analysis_job(
         if evidence_token and evidence_leased:
             _release_evidence(evidence_token)
         _cleanup_upload(temp_path)
+
+def _run_local_discovery_job(job_id: str, source: Path, job_dir: Path, filename: str, owner_id: str | None = None, owner_username: str | None = None) -> None:
+    """Make the chosen capture available to a discovery job (a hard link on the same drive, otherwise a copy), then run it.
+
+    The original file is never changed or moved. The link or copy lives in the job's private folder and is deleted
+    with it when the job ends."""
+    suffix = ".pcapng" if filename.lower().endswith(".pcapng") else ".pcap"
+    temp_path = job_dir / f"upload{suffix}"
+    try:
+        _job_update(job_id, status="running", stage="preparing", progress=1, message="Preparing the capture from this computer…", detail=filename)
+        link_or_copy(source, temp_path)
+    except OSError as exc:
+        logger.warning("Could not prepare local capture for job %s: %s", job_id, exc)
+        _job_update(job_id, status="failed", stage="failed", progress=None, message="The capture could not be read. Check that the file is still there and that you can open it.", detail=None, error="local_file_unreadable")
+        shutil.rmtree(job_dir, ignore_errors=True)
+        return
+    _run_discovery_job(job_id, temp_path, filename, owner_id, owner_username)
+
 
 def _run_discovery_job(job_id: str, temp_path: Path, filename: str, owner_id: str | None = None, owner_username: str | None = None) -> None:
     started = time.time()
@@ -885,6 +939,9 @@ def _run_discovery_job(job_id: str, temp_path: Path, filename: str, owner_id: st
         )
     except JobCancelled as exc:
         _job_update(job_id, status="canceled", stage="canceled", progress=None, message=str(exc), detail=None, error="canceled")
+    except InsufficientDiskSpace as exc:
+        logger.warning("Context discovery job %s stopped for lack of disk space: %s", job_id, exc)
+        _job_update(job_id, status="failed", stage="failed", progress=None, message=_public_error(exc), detail=None, error="insufficient_disk_space")
     except RuntimeError as exc:
         logger.warning("Context discovery job %s failed: %s", job_id, exc)
         _job_update(job_id, status="failed", stage="failed", progress=None, message=_public_error(exc), detail=None, error="zeek_unavailable")
@@ -930,6 +987,8 @@ def health_payload() -> dict[str, Any]:
         "responseContractVersion": RESPONSE_CONTRACT_VERSION,
         "zeekRuntime": describe_zeek_runtime(),
         "evidenceTtlSeconds": EVIDENCE_TTL_SECONDS,
+        # What the web interface checks a capture against before uploading it, so an oversized one gets a clear message.
+        "limits": {"maxPcapUploadBytes": MAX_PCAP_UPLOAD_BYTES},
         "jobs": _JOB_POOL.stats(),
         "authentication": {
             "enabled": bool(_AUTH_SERVICE and _AUTH_SERVICE.config.enabled),
@@ -1116,6 +1175,10 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"error": "response_not_serializable", "message": "The server could not prepare this response. See the eleVADR backend console for details."}
             status = 500
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self._send_json_bytes(status, body, extra_headers)
+
+    def _send_json_bytes(self, status: int, body: bytes, extra_headers: dict[str, str] | None = None) -> None:
+        """Send JSON that is already text, compressed when the browser accepts it (a saved report is sent this way as it is)."""
         raw_size = len(body)
         body, compressed = _encode_json_body(body, self.headers.get("Accept-Encoding"))
         self.send_response(status)
@@ -1263,6 +1326,9 @@ class Handler(BaseHTTPRequestHandler):
             and self.path != TOPOLOGY_QUERIES_PATH
             and not self.path.startswith(f"{TOPOLOGY_QUERIES_PATH}/")
             and self.path != CAPTURES_PATH
+            and self.path.split("?", 1)[0] != LOCAL_FILES_PATH
+            and self.path != LOCAL_PICK_PATH
+            and self.path != LOCAL_REPORT_PATH
             and not self.path.startswith(f"{CAPTURES_PATH}/")
         ):
             self._json(404, {"error": "not_found"})
@@ -1415,6 +1481,9 @@ class Handler(BaseHTTPRequestHandler):
             with path.open("rb") as capture_file:
                 shutil.copyfileobj(capture_file, self.wfile)
             return
+
+        if self.path.split("?", 1)[0] == LOCAL_FILES_PATH:
+            self._get_local_files(); return
 
         if self.path == CAPTURES_PATH:
             principal = self._current_principal()
@@ -1888,6 +1957,12 @@ class Handler(BaseHTTPRequestHandler):
             self._post_detection_analysis(); return
         if self.path == DISCOVERY_PATH:
             self._post_discovery(); return
+        if self.path == DISCOVERY_LOCAL_PATH:
+            self._post_discovery_local(); return
+        if self.path == LOCAL_PICK_PATH:
+            self._post_local_pick(); return
+        if self.path == LOCAL_REPORT_PATH:
+            self._post_local_report(); return
         if self.path == PCAP_PATH:
             self._post_pcap(); return
 
@@ -1922,7 +1997,7 @@ class Handler(BaseHTTPRequestHandler):
             job_dir = Path(tempfile.mkdtemp(prefix=JOB_DIR_PREFIX))
             suffix = ".pcapng" if str(meta["filename"]).lower().endswith(".pcapng") else ".pcap"
             temp_path = job_dir / f"upload{suffix}"
-            shutil.copyfile(path, temp_path)
+            link_or_copy(path, temp_path)  # a hard link when possible: a retained capture can be gigabytes
             job_id = uuid.uuid4().hex
             with _ANALYSIS_LOCK:
                 _ANALYSIS_JOBS[job_id] = {"ownerId": owner, "jobId": job_id, "status":"queued", "stage":"queued", "progress":0, "message":"Retained PCAP analysis queued.", "detail":meta["filename"], "elapsedSeconds":0, "createdAt":time.time(), "updatedAt":time.time()}
@@ -1957,6 +2032,130 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             _INLINE_ANALYSES.release()
 
+    def _get_local_files(self) -> None:
+        """List the folders and captures on this computer (only when the backend listens on this computer only)."""
+        if not _LOCAL_FILES_ENABLED:
+            self._json(404, {"error": "local_files_disabled", "message": "Opening a capture from this computer is not enabled."}); return
+        if not self._require_write_access():
+            return
+        requested = (parse_qs(getattr(self, "_query", "")).get("path") or [""])[0]
+        try:
+            if not requested:
+                self._json(200, {"enabled": True, "scope": _local_files_scope(), "nativeDialog": _native_dialog_usable(), "path": None, "parent": None,
+                                 "roots": list_roots(_LOCAL_FILES_FOLDERS), "entries": []}); return
+            listing = list_directory(requested, _LOCAL_FILES_FOLDERS)
+        except LocalFileError as exc:
+            self._json(400, {"error": exc.code, "message": str(exc)}); return
+        self._json(200, {"enabled": True, "scope": _local_files_scope(), "roots": [], **listing})
+
+    def _post_local_pick(self) -> None:
+        """Show the system's own "Open file" dialog on this computer and answer with the file chosen (or that none was)."""
+        if not _LOCAL_FILES_ENABLED:
+            self._json(404, {"error": "local_files_disabled", "message": "Opening a capture from this computer is not enabled."}); return
+        if not _native_dialog_usable():
+            self._json(501, {"error": "native_dialog_unavailable", "message": "This computer cannot show a file dialog from eleVADR; use the folder browser instead."}); return
+        try:
+            payload = self._read_json()
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            payload = {}
+        reports_only = isinstance(payload, dict) and payload.get("reportsOnly") is True
+        try:
+            chosen_path = native_dialog.pick_capture_file(reports_only=reports_only)
+        except native_dialog.NativeDialogBusy as exc:
+            self._json(409, {"error": "native_dialog_busy", "message": str(exc)}); return
+        except native_dialog.NativeDialogUnavailable as exc:
+            logger.warning("Native file dialog failed: %s", exc)
+            self._json(501, {"error": "native_dialog_unavailable", "message": str(exc)}); return
+        if chosen_path is None:
+            self._json(200, {"cancelled": True}); return
+        kind = kind_of(chosen_path)
+        try:
+            if kind == "report":
+                chosen = validate_report_file(chosen_path)
+            elif kind == "capture" and not reports_only:
+                chosen = validate_capture(chosen_path)
+            elif kind == "capture":
+                raise LocalFileError("capture_in_progress", "A capture is being processed. Choose a saved report (.json) now, or open the capture when it has finished.")
+            else:
+                raise LocalFileError("unsupported_file", "Choose a packet capture (.pcap or .pcapng) or a saved report (.json).")
+        except LocalFileError as exc:
+            self._json(400, {"error": exc.code, "message": str(exc)}); return
+        self._json(200, {"kind": kind, "path": str(chosen.path), "filename": chosen.filename, "sizeBytes": chosen.size_bytes})
+
+    def _post_local_report(self) -> None:
+        """Send a saved report from this computer to the browser, which opens it as if it had been uploaded."""
+        if not _LOCAL_FILES_ENABLED:
+            self._json(404, {"error": "local_files_disabled", "message": "Opening a file from this computer is not enabled."}); return
+        principal = self._current_principal()
+        try:
+            payload = self._read_json()
+            chosen = validate_report_file(payload.get("path") if isinstance(payload, dict) else None, _LOCAL_FILES_FOLDERS)
+            raw = chosen.path.read_bytes()
+        except LocalFileError as exc:
+            self._json(400, {"error": exc.code, "message": str(exc)}); return
+        except OSError:
+            self._json(400, {"error": "unreadable", "message": "That file cannot be read."}); return
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": "invalid_request", "message": _public_error(exc, "The request was not valid.")}); return
+        _audit("report.open_local", "success", principal if principal and principal.authenticated else None, "file", None,
+               {"filename": chosen.filename, "path": str(chosen.path)[:512], "sizeBytes": chosen.size_bytes})
+        self._send_json_bytes(200, raw)
+
+    def _post_discovery_local(self) -> None:
+        """Start context discovery on a capture that is already on this computer, without uploading it."""
+        if not _LOCAL_FILES_ENABLED:
+            self._json(404, {"error": "local_files_disabled", "message": "Opening a capture from this computer is not enabled."}); return
+        principal = self._current_principal()
+        authed = bool(principal and principal.authenticated)
+        owner = principal.user_id if authed else None
+        try:
+            payload = self._read_json()
+            chosen = validate_capture(payload.get("path") if isinstance(payload, dict) else None, _LOCAL_FILES_FOLDERS)
+        except LocalFileError as exc:
+            self._json(400, {"error": exc.code, "message": str(exc)}); return
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": "invalid_request", "message": _public_error(exc, "The request was not valid.")}); return
+        if not self._reserve_job_slot(owner):
+            return
+        slot_held = True
+        job_dir = Path(tempfile.mkdtemp(prefix=JOB_DIR_PREFIX))
+        try:
+            filename = _sanitize_upload_filename(chosen.filename, "capture.pcap")
+            job_id = uuid.uuid4().hex
+            self._register_discovery_job(job_id, owner, filename, "Preparing the capture from this computer…")
+            _JOB_POOL.submit(
+                _run_local_discovery_job,
+                (job_id, chosen.path, job_dir, filename, owner, principal.username if authed else None),
+                owner=owner, reserved=True,
+            )
+            slot_held = False
+            _audit("pcap.discovery.start", "success", principal if authed else None, "job", job_id,
+                   {"filename": filename, "source": "local-file", "path": str(chosen.path)[:512], "sizeBytes": chosen.size_bytes})
+            self._json(202, {"jobId": job_id, "status": "queued", "statusUrl": f"{DISCOVERY_PATH}/{job_id}", "sourceFilename": filename, "sizeBytes": chosen.size_bytes})
+        except Exception:  # request boundary: report a structured 500 instead of dropping the connection
+            logger.exception("Local-file context discovery request failed")
+            shutil.rmtree(job_dir, ignore_errors=True)
+            self._json(500, {"error": "context_discovery_failed", "message": GENERIC_FAILURE})
+        finally:
+            if slot_held:
+                _JOB_POOL.release(owner)
+
+    def _register_discovery_job(self, job_id: str, owner: str | None, filename: str, message: str) -> None:
+        with _DISCOVERY_LOCK:
+            _DISCOVERY_JOBS[job_id] = {
+                "ownerId": owner,
+                "jobId": job_id,
+                "status": "queued",
+                "stage": "queued",
+                "progress": 0,
+                "message": message,
+                "detail": filename,
+                "sourceFilename": filename,
+                "elapsedSeconds": 0,
+                "createdAt": time.time(),
+                "updatedAt": time.time(),
+            }
+
     def _post_discovery(self) -> None:
         principal = self._current_principal()
         authed = bool(principal and principal.authenticated)
@@ -1968,20 +2167,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             temp_path, filename = self._multipart_file()
             job_id = uuid.uuid4().hex
-            with _DISCOVERY_LOCK:
-                _DISCOVERY_JOBS[job_id] = {
-                    "ownerId": owner,
-                    "jobId": job_id,
-                    "status": "queued",
-                    "stage": "queued",
-                    "progress": 0,
-                    "message": "Context discovery queued.",
-                    "detail": filename,
-                    "sourceFilename": filename,
-                    "elapsedSeconds": 0,
-                    "createdAt": time.time(),
-                    "updatedAt": time.time(),
-                }
+            self._register_discovery_job(job_id, owner, filename, "Context discovery queued.")
             _JOB_POOL.submit(
                 _run_discovery_job,
                 (job_id, temp_path, filename, owner, principal.username if authed else None),
@@ -2179,6 +2365,14 @@ def main() -> int:
     if version_error:
         print(f"ERROR: {version_error}")
         return 2
+    global _LOCAL_FILES_ENABLED, _LOCAL_FILES_FOLDERS, _BOUND_TO_LOOPBACK
+    _BOUND_TO_LOOPBACK = _is_loopback_host(args.host)
+    try:
+        _LOCAL_FILES_FOLDERS = parse_allowed_folders(os.environ.get("ELEVADR_LOCAL_FILES_FOLDERS"))
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    _LOCAL_FILES_ENABLED = local_files_enabled(os.environ.get("ELEVADR_LOCAL_FILES"), _is_loopback_host(args.host), _LOCAL_FILES_FOLDERS)
     if not _is_loopback_host(args.host):
         if not args.allow_non_loopback:
             print(
@@ -2258,6 +2452,20 @@ def main() -> int:
     print(f"Analysis API: {scheme}://{args.host}:{args.port}{ANALYSIS_PATH}")
     print(f"PCAP API:     {scheme}://{args.host}:{args.port}{PCAP_PATH}")
     print(f"Context API:  {scheme}://{args.host}:{args.port}{DISCOVERY_PATH}")
+    if _LOCAL_FILES_ENABLED:
+        if _LOCAL_FILES_FOLDERS:
+            print("Open from folders: " + "; ".join(str(folder) for folder in _LOCAL_FILES_FOLDERS))
+            for folder in _LOCAL_FILES_FOLDERS:
+                if not folder.is_dir():
+                    print(f"WARNING: allowed folder {folder} does not exist yet or is not a folder.")
+        else:
+            print("Open from folders: any folder on this computer (backend listens on this computer only)")
+            if not _BOUND_TO_LOOPBACK:
+                print("Native file dialog: not used (the backend is not local)")
+            else:
+                print(f"Native file dialog: {native_dialog.describe()}")
+    else:
+        print("Open from folders: off")
     print(f"Auth API:     {scheme}://{args.host}:{args.port}/auth/*")
     print("Context discovery progress: job polling enabled")
     print("PCAP analysis progress:     job polling enabled")

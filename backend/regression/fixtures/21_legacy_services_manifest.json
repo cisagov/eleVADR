@@ -3,11 +3,11 @@
   "expected": {
     "detectorModulesCompleted": 60,
     "detectorModulesFailed": 0,
-    "findingCount": 24,
+    "findingCount": 18,
     "modulesWithFindings": {
       "brute_force_authentication": 1,
       "cleartext_credentials": 2,
-      "control_system_enterprise_non_dmz": 9,
+      "control_system_enterprise_non_dmz": 3,
       "cross_purdue_level_traffic": 1,
       "database_service_exposed": 1,
       "deprecated_insecure_services_protocols": 4,
@@ -32,5 +32,5 @@
   "id": "21_legacy_services",
   "name": "Legacy services replacement for frozen Dataset 02",
   "pcap": "21_legacy_services.pcap",
-  "provenance": "Expected values recorded from a real Zeek 9.0.0 run on the project owner's machine and reviewed by hand; not derived from the original Dataset 02."
+  "provenance": "Expected values recorded from a real Zeek 9.0.0 run on the project owner's machine and reviewed by hand; not derived from the original Dataset 02. control_system_enterprise_non_dmz is 3 (was 9) because findings for one enterprise host reaching 5 or more control-system assets are now merged into one: 10.30.0.50 with 7 assets, plus the two single pairs. Verified with Zeek 9.0.2 on the unchanged pcap."
 }

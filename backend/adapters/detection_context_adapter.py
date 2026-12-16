@@ -366,6 +366,8 @@ def compile_detection_context_metadata(profile: Profile) -> Metadata:
             "control_system_enterprise_policy",
             {"trusted_service_hosts": trusted_service_hosts},
         )
+        # The same declared infrastructure is not "new conversation" drift when a device uses it for its own service.
+        _policy_merge(metadata, "ot_comm_matrix_policy", {"trusted_service_hosts": trusted_service_hosts})
     static_segments = _dedupe_strings(
         value
         for segment in segments

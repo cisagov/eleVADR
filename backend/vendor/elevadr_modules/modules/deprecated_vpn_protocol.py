@@ -5,6 +5,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._grouping import is_unanswered_tcp
 
 MAX_EVIDENCE_ROWS = 50
 PPTP_PORT = 1723
@@ -50,6 +51,8 @@ class DeprecatedVpnProtocolModule(AnalysisModule):
             ip_proto = _ip_protocol_number(row, proto)
 
             if proto == "tcp" and (dport == PPTP_PORT or sport == PPTP_PORT):
+                if is_unanswered_tcp(row):
+                    continue  # a probe of port 1723, not PPTP
                 pptp_controls.append(_event(row, src, dst, "pptp_control"))
             if ip_proto == GRE_PROTOCOL or proto == "gre":
                 gre_rows.append(_event(row, src, dst, "gre"))

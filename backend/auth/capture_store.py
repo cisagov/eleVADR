@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from .config import AuthConfig
+from backend.runtime.capture_limits import InsufficientDiskSpace, check_free_space
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,160}$")
 
@@ -70,6 +71,11 @@ class MongoCaptureStore:
             raise StorageQuotaExceeded("Retaining this PCAP would exceed the account storage limit")
         capture_id=uuid.uuid4().hex; suffix=".pcapng" if filename.lower().endswith(".pcapng") else ".pcap"
         directory=self.root/"users"/owner/"pcaps"; directory.mkdir(parents=True,exist_ok=True); path=directory/f"{capture_id}{suffix}"
+        try:
+            check_free_space([("a retained copy of the capture", directory, size)])
+        except InsufficientDiskSpace as exc:
+            # Keeping the capture is optional: the analysis can go on without it (the caller reports it was not kept).
+            raise StorageQuotaExceeded(str(exc)) from exc
         fd,tmp=tempfile.mkstemp(prefix=f".{capture_id}-",suffix=".tmp",dir=directory)
         try:
             with os.fdopen(fd,"wb") as h: write(h); h.flush(); os.fsync(h.fileno())

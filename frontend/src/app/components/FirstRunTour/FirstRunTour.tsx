@@ -65,6 +65,12 @@ const steps: TourStep[] = [
 const FirstRunTour: React.FC<Props> = ({ isOpen, onClose, onGoTo }) => {
   const [index, setIndex] = useState(0);
   const initialScrollPosition = useRef<{ x: number; y: number } | null>(null);
+  // The parent builds a new onGoTo whenever it re-renders. Reading it through a ref keeps that from restarting the
+  // step, which would send the reader back to the step's section after they had navigated elsewhere.
+  const goToRef = useRef(onGoTo);
+  useEffect(() => {
+    goToRef.current = onGoTo;
+  });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -81,7 +87,7 @@ const FirstRunTour: React.FC<Props> = ({ isOpen, onClose, onGoTo }) => {
     // Then scroll the exact control/panel into view and spotlight every element the
     // step describes. This keeps later steps tied to real controls instead of
     // falling back to the Summary section.
-    if (step.section) onGoTo(step.section);
+    if (step.section) goToRef.current(step.section);
 
     const frame = window.requestAnimationFrame(() => {
       const scrollTarget = document.getElementById(step.scrollTarget);
@@ -115,7 +121,7 @@ const FirstRunTour: React.FC<Props> = ({ isOpen, onClose, onGoTo }) => {
         host?.classList.remove("tour-highlight-host");
       });
     };
-  }, [index, isOpen, onGoTo, step]);
+  }, [index, isOpen, step]);
 
   if (!isOpen) return null;
 

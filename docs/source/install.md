@@ -25,7 +25,7 @@ Install these once per workstation:
 
 Zeek 8.0.5+ can optionally be installed natively and placed on `PATH`
 (or pointed to with `ELEVADR_ZEEK_COMMAND`). Without it, eleVADR runs
-Zeek from the `zeek/zeek:9.0.0` Docker image. Set
+Zeek from the `zeek/zeek:9.0.0` Docker image. Stock Zeek and that image do not include the ICSNPP packages that let Zeek read S7comm, EtherNet/IP, BACnet and MMS; see "Industrial protocols that need extra Zeek packages" in the Operator Guide. Set
 `ELEVADR_ZEEK_DOCKER_IMAGE` to use a different image.
 
 Confirm the tools are available:

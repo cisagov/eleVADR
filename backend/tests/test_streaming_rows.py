@@ -379,3 +379,62 @@ def test_the_cleanup_works_where_the_platform_has_no_user_ids(tmp_path: Path, mo
     os.utime(old, (week_ago, week_ago))
     monkeypatch.delattr(os, "getuid", raising=False)
     assert sweep_stale_spools(directory=str(tmp_path)) == 1 and not old.exists()
+
+
+# ---- building the report from a very large capture is quick and shows it is working ----------------------------------
+def test_the_tie_breaker_is_built_only_when_two_connections_really_tie(monkeypatch) -> None:
+    calls = {"count": 0}
+    real = report_builder._stable_json_key
+
+    def counting(value):
+        calls["count"] += 1
+        return real(value)
+
+    monkeypatch.setattr(report_builder, "_stable_json_key", counting)
+    rows = make_rows(500)
+    ordered = sorted(rows, key=report_builder._connection_sort_key)
+    assert calls["count"] == 0, "rows that differ in time, uid, address or port never need it"
+    assert len(ordered) == 500
+    twin = dict(rows[0], note="different")  # agrees with rows[0] on every field the key looks at first
+    pair = sorted([twin, rows[0]], key=report_builder._connection_sort_key)
+    assert calls["count"] > 0 and pair == sorted([twin, rows[0]], key=lambda row: (row["timestamp"], row["uid"], real(row)))
+
+
+def test_the_order_is_exactly_what_building_the_string_for_every_row_gave() -> None:
+    rows = make_rows(120)
+    rows += [dict(row, extra=index % 3) for index, row in enumerate(rows[:60])]  # many exact ties on the leading fields
+    rows += [dict(rows[5]), dict(rows[5])]  # identical rows
+
+    def eager(row):
+        return (*report_builder._connection_sort_key(row)[:-1], report_builder._stable_json_key(row))
+
+    assert sorted(rows, key=report_builder._connection_sort_key) == sorted(rows, key=eager)
+
+
+def test_a_row_marshal_cannot_hold_still_gets_a_key() -> None:
+    odd = dict(make_rows(1)[0], strange={1, 2, 3}, other=object())
+    key = report_builder._LazyRowKey(odd)
+    assert key == report_builder._LazyRowKey(odd) and not key < report_builder._LazyRowKey(odd)
+
+
+def test_the_report_says_how_far_it_has_got_and_can_be_cancelled() -> None:
+    messages: list[str] = []
+    rows = make_rows(60_000)
+
+    def progress(stage, value, message, detail):
+        messages.append(detail)
+        if len(messages) == 2:
+            raise RuntimeError("canceled")
+
+    profile = {"id": "p", "name": "x", "selectedModules": [], "schemaVersion": 3, "segments": [], "assets": []}
+    with pytest.raises(RuntimeError, match="canceled"):
+        build_elevadr_report(source_filename="x.pcap", profile=profile, context=SimpleNamespace(connections=rows), module_results=[], progress=progress)
+    assert messages[0] == "Summarizing connections: 25,000 of 60,000" and messages[1] == "Summarizing connections: 50,000 of 60,000"
+
+
+def test_a_small_capture_reports_no_progress_and_a_missing_callback_is_fine() -> None:
+    seen: list[str] = []
+    build(make_rows(100))  # no callback
+    profile = {"id": "p", "name": "x", "selectedModules": [], "schemaVersion": 3, "segments": [], "assets": []}
+    build_elevadr_report(source_filename="x.pcap", profile=profile, context=SimpleNamespace(connections=make_rows(100)), module_results=[], progress=lambda *a: seen.append(a[3]))
+    assert seen == []

@@ -151,6 +151,7 @@ const LIMIT_LABELS: Record<string, string> = {
   devices: "hosts",
   outbound_paths: "outbound paths",
   cross_segment_paths: "cross-segment paths",
+  device_services: "service names listed on devices",
 };
 
 /** Lists the report limited because the capture was very large, e.g. "5,000 of 90,001 hosts". Empty when none were. */
@@ -166,6 +167,65 @@ export function reportLimitSummary(report: ElevadrReport): string[] {
       ([key, value]) =>
         `${Number(value.listed).toLocaleString()} of ${Number(value.total).toLocaleString()} ${LIMIT_LABELS[key] ?? key.replace(/_/g, " ")}`,
     );
+}
+
+const SEVERITY_ORDER = [
+  "critical",
+  "high",
+  "medium",
+  "low",
+  "informational",
+  "unrated",
+];
+
+const moduleLabel = (id: string): string => id.replace(/_/g, " ");
+
+/**
+ * What the detector findings that did not fit in the report were, e.g. "340,000 low and 11,365 medium. Mostly from
+ * unknown rogue devices (300,000) and ...". Null when nothing was left out, or for reports that do not say.
+ */
+export function unlistedFindingsNotice(report: ElevadrReport): string | null {
+  const provenance = report.arch_insights?.analysis_provenance as
+    { report_limits?: { findings?: Record<string, unknown> } } | undefined;
+  const limit = provenance?.report_limits?.findings as
+    | {
+        total?: number;
+        listed?: number;
+        omitted_by_severity?: Record<string, number>;
+        omitted_by_module?: Array<{ module_id?: string; count?: number }>;
+        omitted_module_count?: number;
+      }
+    | undefined;
+  const omitted = Number(limit?.total) - Number(limit?.listed);
+  if (!limit || !Number.isFinite(omitted) || omitted <= 0) return null;
+  const bySeverity = Object.entries(limit.omitted_by_severity ?? {})
+    .filter(([, count]) => Number(count) > 0)
+    .sort(
+      ([a], [b]) =>
+        (SEVERITY_ORDER.indexOf(a) + 1 || 99) -
+        (SEVERITY_ORDER.indexOf(b) + 1 || 99),
+    )
+    .map(([name, count]) => `${Number(count).toLocaleString()} ${name}`);
+  const modules = (limit.omitted_by_module ?? [])
+    .filter((entry) => entry.module_id && Number(entry.count) > 0)
+    .slice(0, 3)
+    .map(
+      (entry) =>
+        `${moduleLabel(String(entry.module_id))} (${Number(entry.count).toLocaleString()})`,
+    );
+  const parts = [
+    `${omitted.toLocaleString()} detector finding${omitted === 1 ? " is" : "s are"} not listed`,
+  ];
+  if (bySeverity.length) parts[0] += `: ${bySeverity.join(", ")}`;
+  let text = `${parts[0]}.`;
+  if (modules.length) {
+    const more =
+      Number(limit.omitted_module_count) > modules.length
+        ? `, among ${Number(limit.omitted_module_count)} detectors`
+        : "";
+    text += ` Most are from ${modules.join(", ")}${more}.`;
+  }
+  return `${text} The most severe findings are listed first.`;
 }
 
 /**
@@ -231,6 +291,7 @@ const ReviewRequiredPanel: React.FC<Props> = ({
 
   const noTraffic = coverage?.insufficient.length;
   const limited = reportLimitSummary(report);
+  const unlisted = unlistedFindingsNotice(report);
   const contextNotice = contextMismatchNotice(report);
   const directionNotice = orientationNotice(report);
   const noTimingNotice = timingNotice(report);
@@ -334,6 +395,9 @@ const ReviewRequiredPanel: React.FC<Props> = ({
               {limited.join(" · ")}. Totals, counts and detector results cover
               the whole capture.
             </strong>
+            {unlisted && (
+              <small className="review-required-hint">{unlisted}</small>
+            )}
           </div>
         )}
         {coverage && (

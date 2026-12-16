@@ -37,6 +37,7 @@ class NiagaraFoxDetectedModule(AnalysisModule):
         groups: dict[tuple[int, bool], list[dict[str, Any]]] = defaultdict(list)
         skipped_allowlisted = 0
         skipped_non_tcp = 0
+        skipped_unanswered = 0
 
         for row in context.connections:
             if _text(row.get("protocol", row.get("proto"))).lower() != "tcp":
@@ -44,6 +45,10 @@ class NiagaraFoxDetectedModule(AnalysisModule):
                 continue
             port = _as_int(row.get("destination_port", row.get("id.resp_p")))
             if port not in {FOX_PORT, FOX_SSL_PORT}:
+                continue
+
+            if _probe_unanswered(row):
+                skipped_unanswered += 1
                 continue
 
             source = _text(row.get("source_ip", row.get("id.orig_h")))
@@ -74,10 +79,12 @@ class NiagaraFoxDetectedModule(AnalysisModule):
                 ),
                 "skipped_allowlisted": skipped_allowlisted,
                 "skipped_non_tcp": skipped_non_tcp,
+                "skipped_unanswered_attempts": skipped_unanswered,
             },
             evidence={
                 "inspected_logs": ["conn"] + (["ssl"] if context.ssl else []),
                 "notes": [
+                    "Unanswered or rejected TCP attempts (scan probes) are not counted as Fox evidence.",
                     "TCP/1911 is treated as Niagara Fox port evidence; TCP/4911 is treated as the Niagara Fox SSL port.",
                     "An ssl.log record with the same UID confirms TLS on TCP/4911 and increases confidence.",
                     "Port evidence identifies traffic consistent with Niagara Fox but does not prove the application payload without a dedicated Fox protocol analyzer.",
@@ -157,6 +164,14 @@ def _finding(port: int, tls_confirmed: bool, rows: list[dict[str, Any]]) -> Find
             "sample_pairs": pairs,
         },
     )
+
+
+_UNANSWERED_TCP_STATES = {"S0", "REJ", "RSTOS0", "SH"}
+
+
+def _probe_unanswered(row: dict[str, Any]) -> bool:
+    """True for a TCP attempt that got no answer or was rejected: a probe, not evidence that the service exists."""
+    return _text(row.get("connection_state", row.get("conn_state", row.get("zeek_state")))).upper() in _UNANSWERED_TCP_STATES
 
 
 def _policy(metadata: dict[str, Any]) -> dict[str, Any]:

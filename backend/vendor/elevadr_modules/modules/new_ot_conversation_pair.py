@@ -67,6 +67,7 @@ class NewOtConversationPairModule(AnalysisModule):
         explicit_ot = _string_set(policy.get("ot_hosts"))
         ignored_hosts = _string_set(policy.get("ignored_hosts"))
         allowed_pairs = _pair_set(policy.get("allowed_pairs"))
+        trusted_services = _trusted_services(policy.get("trusted_service_hosts"))
 
         classification_available = bool(segments or inventory or explicit_ot)
         timestamps = [
@@ -92,6 +93,7 @@ class NewOtConversationPairModule(AnalysisModule):
         events: list[_Event] = []
         skipped_unclassified = 0
         skipped_allowlisted = 0
+        skipped_trusted = 0
         for row in context.connections:
             ts = _as_float(_first(row, "timestamp", "ts"))
             source = _ip(_first(row, "source_ip", "id.orig_h"))
@@ -110,6 +112,9 @@ class NewOtConversationPairModule(AnalysisModule):
                 continue
             if (source, destination) in allowed_pairs:
                 skipped_allowlisted += 1
+                continue
+            if trusted_services and _uses_trusted_service(row, destination, trusted_services):
+                skipped_trusted += 1
                 continue
 
             events.append(
@@ -165,6 +170,8 @@ class NewOtConversationPairModule(AnalysisModule):
                 suppressed_below_threshold += 1
                 continue
             findings.append(_finding(pair, pair_events, baseline_end, capture_end))
+        ungrouped = len(findings)
+        findings = _group_fan_out(findings, baseline_end, capture_end)
 
         return ModuleResult(
             module_id=self.metadata.id,
@@ -175,9 +182,11 @@ class NewOtConversationPairModule(AnalysisModule):
                 "baseline_directed_pairs": len(baseline_pairs),
                 "new_post_baseline_pairs_observed": len(post_by_pair),
                 "new_ot_conversation_pair_findings": len(findings),
+                "ungrouped_pair_findings": ungrouped,
                 "suppressed_below_occurrence_threshold": suppressed_below_threshold,
                 "skipped_unclassified": skipped_unclassified,
                 "skipped_allowlisted": skipped_allowlisted,
+                "skipped_trusted_infrastructure": skipped_trusted,
             },
             evidence={
                 "inspected_logs": ["conn"],
@@ -188,6 +197,7 @@ class NewOtConversationPairModule(AnalysisModule):
                 "asset_inventory_records": len(context.metadata.get("asset_inventory", []) or []),
                 "thresholds": policy,
                 "notes": [
+                    "Connections to a host declared as trusted DNS/NTP/DHCP infrastructure, on that service's own port, are not treated as new conversations.",
                     "The communication matrix is directional: source->destination is distinct from destination->source.",
                     "Only pairs involving at least one explicitly identified OT/control-system endpoint are evaluated.",
                     "A new service or port on an already-known host pair is not matrix drift; use the new-service-emergence detector for that condition.",
@@ -196,6 +206,131 @@ class NewOtConversationPairModule(AnalysisModule):
             },
             warnings=[],
         )
+
+
+def _trusted_services(value: Any) -> dict[str, set[int]]:
+    result: dict[str, set[int]] = defaultdict(set)
+    for item in value if isinstance(value, list) else []:
+        if isinstance(item, dict) and item.get("host"):
+            for port in item.get("ports", []) or []:
+                parsed = _as_int(port)
+                if parsed is not None:
+                    result[_text(item["host"])].add(parsed)
+    return result
+
+
+def _uses_trusted_service(row: dict[str, Any], destination: str, trusted: dict[str, set[int]]) -> bool:
+    ports = trusted.get(destination)
+    return bool(ports) and _as_int(_first(row, "destination_port", "id.resp_p")) in ports
+
+
+GROUP_MIN_DESTINATIONS = 5
+GROUP_MIN_SOURCES = 5
+MAX_GROUPED_PAIRS = 500
+
+
+def _group_fan_out(findings: list[Finding], baseline_end: float, capture_end: float) -> list[Finding]:
+    """A source that suddenly talks to many OT hosts (a scan, a rollout) is one event, not one finding per host."""
+    by_source: dict[str, list[Finding]] = defaultdict(list)
+    result: list[Finding] = []
+    done: set[str] = set()
+    findings = _group_fan_in(findings, baseline_end, capture_end)
+    for finding in findings:
+        if not finding.metadata.get("fan_in"):
+            by_source[str(finding.metadata.get("source"))].append(finding)
+    for finding in findings:
+        if finding.metadata.get("fan_in"):
+            result.append(finding)
+            continue
+        source = str(finding.metadata.get("source"))
+        members = by_source[source]
+        if len(members) < GROUP_MIN_DESTINATIONS:
+            result.append(finding)
+            continue
+        if source in done:
+            continue
+        done.add(source)
+        destinations = sorted({str(m.metadata.get("destination")) for m in members})
+        services = sorted({x for m in members for x in m.services})
+        ports = sorted({x for m in members for x in m.ports})
+        occurrences = sum(int(m.metadata.get("post_baseline_occurrences", 0)) for m in members)
+        endpoints = {e["ip"]: e for m in members for e in m.metadata.get("ot_endpoints", [])}
+        result.append(Finding(
+            title=f"New OT conversation pairs: {source} -> {len(destinations)} hosts",
+            severity="medium",
+            confidence="high" if any(m.confidence == "high" for m in members) else "medium",
+            detection_basis="derived",
+            summary=(f"{source} started talking to {len(destinations)} hosts it had not talked to during the baseline ({occurrences} connections after the baseline ended). "
+                     f"Destinations include {', '.join(destinations[:6])}{', ...' if len(destinations) > 6 else ''}."),
+            devices=[source, *destinations],
+            services=services,
+            ports=ports,
+            connection_pairs=[{"source": source, "destination": d} for d in destinations[:MAX_GROUPED_PAIRS]],
+            flows=[flow for m in members for flow in m.flows[:2]][:MAX_EVIDENCE_ROWS],
+            timestamps=sorted(t for m in members for t in m.timestamps[:2])[:MAX_EVIDENCE_ROWS],
+            tags=["ot", "baseline", "comm-matrix", "new-conversation", "network-drift", "fan-out"],
+            metadata={
+                "source": source,
+                "grouped_pairs": len(members),
+                "destinations": destinations[:MAX_GROUPED_PAIRS],
+                "first_seen_timestamp": min(float(m.metadata.get("first_seen_timestamp", capture_end)) for m in members),
+                "baseline_end_timestamp": baseline_end,
+                "capture_end_timestamp": capture_end,
+                "post_baseline_occurrences": occurrences,
+                "protocols": sorted({x for m in members for x in m.metadata.get("protocols", [])}),
+                "ot_endpoints": list(endpoints.values())[:MAX_GROUPED_PAIRS],
+            },
+        ))
+    return result
+
+
+def _group_fan_in(findings: list[Finding], baseline_end: float, capture_end: float) -> list[Finding]:
+    """Many different sources that each started talking to the same destination are one event (e.g. every controller using a new server)."""
+    by_destination: dict[str, list[Finding]] = defaultdict(list)
+    for finding in findings:
+        by_destination[str(finding.metadata.get("destination"))].append(finding)
+    result: list[Finding] = []
+    done: set[str] = set()
+    for finding in findings:
+        destination = str(finding.metadata.get("destination"))
+        members = by_destination[destination]
+        if len(members) < GROUP_MIN_SOURCES:
+            result.append(finding)
+            continue
+        if destination in done:
+            continue
+        done.add(destination)
+        sources = sorted({str(m.metadata.get("source")) for m in members})
+        occurrences = sum(int(m.metadata.get("post_baseline_occurrences", 0)) for m in members)
+        endpoints = {e["ip"]: e for m in members for e in m.metadata.get("ot_endpoints", [])}
+        result.append(Finding(
+            title=f"New OT conversation pairs: {len(sources)} hosts -> {destination}",
+            severity="medium",
+            confidence="high" if any(m.confidence == "high" for m in members) else "medium",
+            detection_basis="derived",
+            summary=(f"{len(sources)} hosts started talking to {destination}, which they had not talked to during the baseline ({occurrences} connections afterward). "
+                     f"Sources include {', '.join(sources[:6])}{', ...' if len(sources) > 6 else ''}."),
+            devices=[*sources, destination],
+            services=sorted({x for m in members for x in m.services}),
+            ports=sorted({x for m in members for x in m.ports}),
+            connection_pairs=[{"source": s, "destination": destination} for s in sources[:MAX_GROUPED_PAIRS]],
+            flows=[flow for m in members for flow in m.flows[:2]][:MAX_EVIDENCE_ROWS],
+            timestamps=sorted(t for m in members for t in m.timestamps[:2])[:MAX_EVIDENCE_ROWS],
+            tags=["ot", "baseline", "comm-matrix", "new-conversation", "network-drift", "fan-in"],
+            metadata={
+                "destination": destination,
+                "fan_in": True,
+                "grouped_pairs": len(members),
+                "sources": sources[:MAX_GROUPED_PAIRS],
+                "first_seen_timestamp": min(float(m.metadata.get("first_seen_timestamp", capture_end)) for m in members),
+                "baseline_end_timestamp": baseline_end,
+                "capture_end_timestamp": capture_end,
+                "post_baseline_occurrences": occurrences,
+                "protocols": sorted({x for m in members for x in m.metadata.get("protocols", [])}),
+                "ot_endpoints": list(endpoints.values())[:MAX_GROUPED_PAIRS],
+            },
+        ))
+    return result
 
 
 def _finding(pair: tuple[str, str], events: list[_Event], baseline_end: float, capture_end: float) -> Finding:

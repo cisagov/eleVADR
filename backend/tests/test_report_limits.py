@@ -17,7 +17,7 @@ def _connections(count: int, hosts: int = 40000):
     for i in range(count):
         rows.append({
             "uid": f"C{i}", "timestamp": 1000.0 + i * 0.1, "source_ip": _ip(i % hosts + 1), "destination_ip": "10.250.1.10",
-            "source_port": 40000 + i % 900, "destination_port": 0, "protocol": "icmp", "service": "", "zeek_state": "OTH" if i % 5 else "S0",
+            "source_port": 8, "destination_port": 0, "protocol": "icmp", "service": "", "zeek_state": "OTH" if i % 5 else "S0",
             "duration": 0.0, "source_bytes": 64 + (i % 50), "destination_bytes": 0, "history": "",
         })
     return rows

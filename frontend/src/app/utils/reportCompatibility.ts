@@ -1,4 +1,4 @@
-import type { ElevadrReport, Modules } from "../types/Report";
+import type { Device, ElevadrReport, Modules } from "../types/Report";
 
 export const CURRENT_REPORT_VERSION = "2.0.0";
 export const SUPPORTED_REPORT_MAJOR_VERSION = "2";
@@ -252,6 +252,7 @@ function normalizeModules(value: unknown, warnings: string[]): Modules {
   };
 
   repairServiceGroups(normalized);
+  capDeviceServiceLists(normalized, warnings);
 
   const requiredKeys = Object.keys(defaults) as (keyof Modules)[];
   for (const key of requiredKeys) {
@@ -380,4 +381,48 @@ export function isCurrentReportVersion(version?: string): boolean {
     typeof version === "string" &&
     version.split(".")[0] === SUPPORTED_REPORT_MAJOR_VERSION
   );
+}
+
+/** The most service names kept on one device. Reports made before the report builder capped them can list tens of thousands. */
+export const MAX_DEVICE_SERVICE_NAMES = 500;
+const UNNAMED_WITH_PORT = /^(?:tcp|udp)\/\d+$/;
+
+/**
+ * A scan makes every target "receive" tens of thousands of distinct ports, and older reports listed all of them on each
+ * device. Rendering that many names per table cell exhausts a browser's memory, so a list longer than the cap is cut:
+ * services Zeek named come first, then the rest, and the device keeps the count of what there was.
+ */
+function capDeviceServiceLists(modules: Modules, warnings: string[]): void {
+  let cut = 0;
+  const cap = (
+    device: Device,
+    listKey: "incoming_services" | "sent_services",
+  ) => {
+    const names = device[listKey];
+    if (!Array.isArray(names) || names.length <= MAX_DEVICE_SERVICE_NAMES)
+      return;
+    const totalKey = `${listKey}_total` as
+      "incoming_services_total" | "sent_services_total";
+    const total = Number(device[totalKey]);
+    device[totalKey] =
+      Number.isFinite(total) && total > names.length ? total : names.length;
+    const named = names.filter((name) => !UNNAMED_WITH_PORT.test(name));
+    const rest = names.filter((name) => UNNAMED_WITH_PORT.test(name));
+    device[listKey] = [...named, ...rest].slice(0, MAX_DEVICE_SERVICE_NAMES);
+    cut += 1;
+  };
+  for (const group of [
+    modules.ot_devices,
+    modules.it_devices,
+    modules.edge_devices,
+  ]) {
+    for (const device of group ?? []) {
+      cap(device, "incoming_services");
+      cap(device, "sent_services");
+    }
+  }
+  if (cut > 0)
+    warnings.push(
+      `${cut} device service list${cut === 1 ? " was" : "s were"} cut to ${MAX_DEVICE_SERVICE_NAMES} names (the report lists far more, usually because of a port scan).`,
+    );
 }

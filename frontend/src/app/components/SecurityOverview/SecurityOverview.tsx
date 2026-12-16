@@ -12,6 +12,7 @@ import { ElevadrReport } from "../../types/Report";
 import { InvestigationFilter, SelectedEntity } from "../../types/Investigation";
 import { deriveFindings } from "../FindingsPanel/FindingsPanel";
 import Panel from "../Panel/Panel";
+import { unlistedFindingsNotice } from "../ReviewRequiredPanel/ReviewRequiredPanel";
 import "./SecurityOverview.css";
 import {
   allServices,
@@ -446,7 +447,12 @@ const SecurityOverview: React.FC<SecurityOverviewProps> = ({
                 {priorityFindings.toLocaleString()} high-priority findings
               </button>
               {findingsNote && (
-                <small className="summary-unified-note">{findingsNote}</small>
+                <small
+                  className="summary-unified-note"
+                  title={unlistedFindingsNotice(report) ?? undefined}
+                >
+                  {findingsNote}
+                </small>
               )}
             </article>
           </div>

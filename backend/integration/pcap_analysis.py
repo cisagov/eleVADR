@@ -23,6 +23,7 @@ from backend.integration.finding_provenance import attach_finding_provenance
 from backend.integration.finding_redaction import redact_finding_flows, redact_tree
 from backend.integration.finding_calibration import calibrate_module_result
 from backend.integration.report_builder import build_elevadr_report
+from backend.runtime.capture_limits import ROW_FILE_FACTOR, check_free_space
 
 ProgressCallback = Callable[[str, int | None, str, str | None], None]
 
@@ -120,6 +121,7 @@ def _analyze_loaded_zeek_context(
         zeek_log_types=_zeek_log_types(zeek_path),
         zeek_runtime=describe_zeek_runtime(),
         detector_modules_requested=total,
+        progress=(lambda stage, value, message, detail: _emit(progress, stage, value, message, detail)) if progress else None,
     )
     report.setdefault("arch_insights", {})["coverage_summary"] = build_coverage_summary(
         registry=MODULES, requested_ids=requested_ids, module_results=module_results, module_errors=module_errors, context=context,
@@ -154,6 +156,9 @@ def analyze_zeek_evidence_to_report(
     if not zeek_path.exists() or not zeek_path.is_dir():
         raise FileNotFoundError(f"Retained Zeek evidence is unavailable: {zeek_path}")
     _emit(progress, "reusing-zeek-evidence", 82, "Reusing previously extracted Zeek evidence…", source_filename)
+    # Large logs are held in temporary files while the detectors run; make sure there is room before reading them.
+    log_bytes = sum(item.stat().st_size for item in zeek_path.iterdir() if item.is_file())
+    check_free_space([("the temporary files used while detectors run", Path(tempfile.gettempdir()), int(log_bytes * ROW_FILE_FACTOR))])
     context = load_zeek_directory(zeek_path)
     return _analyze_loaded_zeek_context(
         context,

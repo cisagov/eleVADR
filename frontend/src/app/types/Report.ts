@@ -79,7 +79,8 @@ export interface ServiceRiskBreakdownPanel {
 
 export interface KnownService {
   name: string;
-  port: number;
+  /** Null for a service that has no port, such as an ICMP message. */
+  port: number | null;
   count: number;
 }
 
@@ -158,6 +159,9 @@ export interface Device {
   ipv6_subnets?: string[] | null;
   incoming_services: string[] | null;
   sent_services: string[] | null;
+  /** How many services there were in all, when the lists above were cut short (a scan or a very busy server). */
+  incoming_services_total?: number;
+  sent_services_total?: number;
   is_ot?: boolean | null;
   is_edge?: boolean | null;
 }

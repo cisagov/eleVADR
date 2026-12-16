@@ -44,6 +44,7 @@ class IccpTase2DetectedModule(AnalysisModule):
         groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
         skipped_allowlisted = 0
         skipped_non_tcp = 0
+        skipped_unanswered = 0
 
         for row in context.connections:
             if _text(row.get("protocol", row.get("proto"))).lower() != "tcp":
@@ -54,6 +55,10 @@ class IccpTase2DetectedModule(AnalysisModule):
             destination = _text(row.get("destination_ip", row.get("id.resp_h")))
             if source in allowed_hosts or destination in allowed_hosts or (source, destination) in allowed_pairs:
                 skipped_allowlisted += 1
+                continue
+
+            if _probe_unanswered(row):
+                skipped_unanswered += 1
                 continue
 
             service_tokens = _service_tokens(row.get("service"))
@@ -98,10 +103,12 @@ class IccpTase2DetectedModule(AnalysisModule):
                 "port102_only_flows": len(groups.get("port102_only", [])),
                 "skipped_allowlisted": skipped_allowlisted,
                 "skipped_non_tcp": skipped_non_tcp,
+                "skipped_unanswered_attempts": skipped_unanswered,
             },
             evidence={
                 "inspected_logs": ["conn"] + (["mms"] if context.mms else []),
                 "notes": [
+                    "Unanswered or rejected TCP attempts (scan probes) are not counted as ICCP evidence.",
                     "ICCP/TASE.2 commonly runs over the OSI stack transported by RFC 1006 on TCP/102.",
                     "TCP/102 is not unique to ICCP; Siemens S7 and MMS/IEC 61850 traffic can also use this port.",
                     "Explicit ICCP/TASE.2 service identification is high-confidence. Port-only evidence is intentionally low-confidence.",
@@ -188,6 +195,14 @@ def _finding(basis: str, rows: list[dict[str, Any]]) -> Finding:
             "sample_pairs": pairs,
         },
     )
+
+
+_UNANSWERED_TCP_STATES = {"S0", "REJ", "RSTOS0", "SH"}
+
+
+def _probe_unanswered(row: dict[str, Any]) -> bool:
+    """True for a TCP attempt that got no answer or was rejected: a probe, not evidence that the service exists."""
+    return _text(row.get("connection_state", row.get("conn_state", row.get("zeek_state")))).upper() in _UNANSWERED_TCP_STATES
 
 
 def _policy(metadata: dict[str, Any]) -> dict[str, Any]:

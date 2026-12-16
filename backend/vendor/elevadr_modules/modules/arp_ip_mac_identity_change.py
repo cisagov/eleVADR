@@ -65,7 +65,8 @@ class ArpIpMacIdentityChangeModule(AnalysisModule):
                     },
                 ))
 
-            if len(observed_macs) >= 2 and _within_window(observed_rows, window):
+            changes = _changes_within_window(observed_rows, window)
+            if len(observed_macs) >= 2 and changes:
                 conflict_count += 1
                 findings.append(Finding(
                     title="IP observed behind multiple MAC addresses",
@@ -74,12 +75,13 @@ class ArpIpMacIdentityChangeModule(AnalysisModule):
                     confidence="high",
                     detection_basis="protocol_log",
                     devices=[ip, *sorted(observed_macs)],
-                    flows=[_evidence(row) for row in observed_rows][:MAX_EVIDENCE],
-                    timestamps=[row["timestamp"] for row in observed_rows if row["timestamp"] is not None][:MAX_EVIDENCE],
+                    flows=[_evidence(row) for row in changes][:MAX_EVIDENCE],
+                    timestamps=[row["timestamp"] for row in changes if row["timestamp"] is not None][:MAX_EVIDENCE],
                     tags=["arp", "identity-change", "possible-spoofing"],
                     metadata={
                         "observed_macs": sorted(observed_macs),
                         "change_window_seconds": window,
+                        "mac_changes_within_window": max(0, len(changes) // 2),
                         "expected_macs": sorted(expected_macs),
                     },
                 ))
@@ -131,6 +133,25 @@ def _authoritative_identity(metadata: dict[str, Any]) -> dict[str, set[str]]:
             if ip and norm_macs:
                 result[ip].update(str(x) for x in norm_macs)
     return result
+
+
+def _changes_within_window(rows: list[dict[str, Any]], window: float) -> list[dict[str, Any]]:
+    """Rows where the MAC claiming an IP changed within ``window`` seconds of the previous claim (both rows of each change).
+
+    This looks at each change, not at the whole capture: a forged reply an hour into a long capture, right after the
+    real owner answered, is a change within the window even though the capture as a whole spans much more."""
+    involved: list[dict[str, Any]] = []
+    previous: dict[str, Any] | None = None
+    for row in rows:
+        if previous is not None and row["mac"] and previous["mac"] and row["mac"] != previous["mac"]:
+            when, before = row["timestamp"], previous["timestamp"]
+            if when is not None and before is not None and when - before <= window:
+                if not involved or involved[-1] is not previous:
+                    involved.append(previous)
+                involved.append(row)
+        if row["mac"]:
+            previous = row
+    return involved
 
 
 def _within_window(rows: list[dict[str, Any]], window: float) -> bool:

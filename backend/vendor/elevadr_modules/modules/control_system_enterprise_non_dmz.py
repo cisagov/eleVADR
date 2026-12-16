@@ -7,6 +7,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._grouping import group_by, merge_findings
 from elevadr_modules.modules._segment_index import most_specific_segment
 
 
@@ -146,11 +147,14 @@ class ControlSystemEnterpriseNonDmzModule(AnalysisModule):
             for key, rows in sorted(groups.items())
         ]
 
+        ungrouped = len(findings)
+        findings = _group_shared_endpoint(findings)
         return ModuleResult(
             module_id=self.metadata.id,
             findings=findings,
             metrics={
                 "control_system_enterprise_non_dmz_findings": len(findings),
+                "ungrouped_findings": ungrouped,
                 "direct_ot_it_flows": sum(len(rows) for rows in groups.values()),
                 "ot_assets_involved": len({meta["ot"].ip for meta in group_meta.values()}),
                 "enterprise_assets_involved": len({meta["it"].ip for meta in group_meta.values()}),
@@ -174,6 +178,28 @@ class ControlSystemEnterpriseNonDmzModule(AnalysisModule):
             },
             warnings=[],
         )
+
+
+def _group_shared_endpoint(findings: list[Finding]) -> list[Finding]:
+    """One enterprise host talking to many control-system assets (or the reverse) is one exposure, not one finding per pair."""
+    result = findings
+    for side, noun, other in (("enterprise_ip", "enterprise host", "control-system assets"), ("ot_ip", "control-system asset", "enterprise hosts")):
+        result, groups = group_by(result, lambda f, side=side: f.metadata.get(side), GROUP_MIN_PEERS)
+        for host, members in groups.items():
+            peers = sorted({m.metadata["ot_ip" if side == "enterprise_ip" else "enterprise_ip"] for m in members})
+            flows = sum(int(m.metadata.get("flow_count", 0)) for m in members)
+            result.append(merge_findings(
+                members,
+                title=f"Direct control-system to enterprise communication: {host} <-> {len(peers)} {other}",
+                summary=(f"Observed {flows} direct flow(s) between {noun} {host} and {len(peers)} {other} ({', '.join(peers[:6])}{', ...' if len(peers) > 6 else ''}) "
+                         "with neither observed endpoint classified as a control-system DMZ. Review whether this is an approved architecture exception or a segmentation/DMZ-bypass condition."),
+                extra_tags=["fan-out"],
+                metadata={"finding_type": "direct_ot_enterprise_non_dmz", "grouped_by": side, "shared_host": host, "peers": peers[:500], "flow_count": flows},
+            ))
+    return result
+
+
+GROUP_MIN_PEERS = 5
 
 
 def _finding(rows: list[dict[str, Any]], meta: dict[str, Any]) -> Finding:

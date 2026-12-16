@@ -39,6 +39,19 @@ import {
 } from "../DetectionConfiguration/zeekScanner";
 import "./UploadForm.css";
 import { authenticatedFetch } from "../../services/authService";
+import LocalFileBrowser, {
+  ChosenLocalCapture,
+} from "../LocalFileBrowser/LocalFileBrowser";
+import {
+  fetchLocalReport,
+  formatBytes,
+  localDiscoveryUrl,
+  LocalScope,
+  pickLocalCapture,
+  probeLocalFiles,
+  probeSettings,
+} from "../../services/localFiles";
+import { fetchMaxUploadBytes } from "../../services/uploadLimit";
 
 const PCAP_ANALYSIS_URL = (() => {
   const configured = (
@@ -114,6 +127,19 @@ const UploadForm: React.FC<UploadFormProps> = ({
   const [progressMinimized, setProgressMinimized] = useState(false);
   const [notice, setNotice] = useState<"evidence" | null>(null);
   const [pendingPcap, setPendingPcap] = useState<File | null>(null);
+  // True when the backend runs on this computer and can open a capture where it is, without an upload.
+  const [localFilesAvailable, setLocalFilesAvailable] = useState(false);
+  // The backend can show the system's own Open dialog (it runs on this computer). Cleared if showing it fails.
+  const [nativeDialogAvailable, setNativeDialogAvailable] = useState(false);
+  const [pickingFile, setPickingFile] = useState(false);
+  const [uploadLimit, setUploadLimit] = useState<number | null>(null);
+  // Set when the check could not reach the feature (as opposed to it being off on purpose).
+  const [localFilesProblem, setLocalFilesProblem] = useState<string | null>(
+    null,
+  );
+  const [localFilesScope, setLocalFilesScope] =
+    useState<LocalScope>("anywhere");
+  const [localBrowserOpen, setLocalBrowserOpen] = useState(false);
   // The expanded popup is non-modal. Any interaction outside it collapses
   // progress to the title bar without blocking the underlying action.
   useEffect(() => {
@@ -275,6 +301,60 @@ const UploadForm: React.FC<UploadFormProps> = ({
     };
   }, [recoveryJob?.jobId]);
 
+  // Is opening a capture from this computer available? The page can load before the backend is ready, so an
+  // unanswered check is repeated a few times and again when the tab is shown, instead of hiding the button for good.
+  useEffect(() => {
+    let canceled = false;
+    void fetchMaxUploadBytes().then((value) => {
+      if (!canceled) setUploadLimit(value);
+    });
+    let timer: number | undefined;
+    let attempt = 0;
+    let settled = false;
+    const check = async () => {
+      if (settled || canceled) return;
+      const probe = await probeLocalFiles();
+      if (canceled) return;
+      if (probe.state === "available") {
+        settled = true;
+        setLocalFilesAvailable(true);
+        setNativeDialogAvailable(
+          probe.nativeDialog && probe.scope === "anywhere",
+        );
+        setLocalFilesScope(probe.scope);
+        setLocalFilesProblem(null);
+      } else if (probe.state === "disabled") {
+        settled = true;
+        setLocalFilesAvailable(false);
+        setLocalFilesProblem(null);
+      } else {
+        // Say nothing while retries remain (a backend that is still starting answers a moment later); only tell the
+        // user once the check has failed every time.
+        const delay = probeSettings.delaysMs[attempt++];
+        if (delay !== undefined)
+          timer = window.setTimeout(
+            () => void check().catch(() => undefined),
+            delay,
+          );
+        else setLocalFilesProblem(probe.reason);
+      }
+    };
+    const recheck = () => {
+      if (document.visibilityState === "hidden" || settled) return;
+      window.clearTimeout(timer);
+      void check().catch(() => undefined);
+    };
+    void check().catch(() => undefined);
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("focus", recheck);
+    return () => {
+      canceled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("focus", recheck);
+    };
+  }, []);
+
   const profiles = useMemo(
     () => listProfiles(),
     [profileRevision, contextDialogOpen, profileListRevision],
@@ -336,6 +416,7 @@ const UploadForm: React.FC<UploadFormProps> = ({
 
   const discoverPcapContext = async (
     file: File,
+    localPath?: string,
   ): Promise<{
     scan: ZeekScanResult;
     evidenceToken: string;
@@ -349,19 +430,30 @@ const UploadForm: React.FC<UploadFormProps> = ({
     setNotice(null);
     setIsAnalyzing?.(true);
     setProgress({
-      stage: "uploading",
+      stage: localPath ? "preparing" : "uploading",
       progress: 1,
-      message:
-        "Uploading packet capture for one-time Zeek evidence extraction…",
+      message: localPath
+        ? "Preparing the capture from this computer for one-time Zeek evidence extraction…"
+        : "Uploading packet capture for one-time Zeek evidence extraction…",
       detail: file.name,
     });
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const response = await authenticatedFetch(PCAP_CONTEXT_DISCOVERY_URL, {
-        method: "POST",
-        body: formData,
-      });
+      let response: Response;
+      if (localPath) {
+        // The capture is read where it is; only its path is sent.
+        response = await authenticatedFetch(localDiscoveryUrl(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: localPath }),
+        });
+      } else {
+        const formData = new FormData();
+        formData.append("file", file);
+        response = await authenticatedFetch(PCAP_CONTEXT_DISCOVERY_URL, {
+          method: "POST",
+          body: formData,
+        });
+      }
       const text = await response.text();
       let payload: unknown;
       try {
@@ -636,7 +728,7 @@ const UploadForm: React.FC<UploadFormProps> = ({
     }
   };
 
-  const processFile = async (file: File): Promise<void> => {
+  const processFile = async (file: File, localPath?: string): Promise<void> => {
     const kind = getFileKind(file);
     if (kind === "pcap" && (isAnalyzing || contextDialogOpen)) {
       setError(
@@ -667,6 +759,22 @@ const UploadForm: React.FC<UploadFormProps> = ({
       }
       return;
     }
+    if (!localPath) {
+      // An upload larger than the server accepts is refused only after the browser has started sending it, which looks
+      // like a vague network error. Say so up front, and say what to do.
+      const limit = await fetchMaxUploadBytes();
+      if (limit && file.size > limit) {
+        setSelectedFileName(null);
+        setSelectedFileKind(null);
+        setError(
+          `${file.name} is ${formatBytes(file.size)}, but this eleVADR accepts uploads of up to ${formatBytes(limit)}. ` +
+            (localFilesAvailable
+              ? 'Use "Open" instead: it reads the file where it is, with no upload and no size limit.'
+              : "Ask the administrator to raise ELEVADR_MAX_PCAP_UPLOAD_MB (the most it can be set to is 2048), or to put the capture in a folder eleVADR can open directly."),
+        );
+        return;
+      }
+    }
     setSelectedFileName(file.name);
     setSelectedFileKind(kind);
     setLastPcapSession(null);
@@ -674,7 +782,7 @@ const UploadForm: React.FC<UploadFormProps> = ({
     setZeekEvidencePcapSha256(null);
     setPendingPcap(file);
     try {
-      const discovery = await discoverPcapContext(file);
+      const discovery = await discoverPcapContext(file, localPath);
       setContextDiscovery(discovery.scan);
       setZeekEvidenceToken(discovery.evidenceToken);
       setZeekEvidencePcapSha256(discovery.pcapSha256);
@@ -772,6 +880,58 @@ const UploadForm: React.FC<UploadFormProps> = ({
   };
   const openFilePicker = () => {
     inputRef.current?.click();
+  };
+  // "Open": the system's own file dialog when this computer can show it, otherwise the built-in folder browser.
+  const openCapture = async () => {
+    if (!nativeDialogAvailable) {
+      setLocalBrowserOpen(true);
+      return;
+    }
+    setPickingFile(true);
+    setError(null);
+    try {
+      const pick = await pickLocalCapture({
+        reportsOnly: isAnalyzing || contextDialogOpen,
+      });
+      if (pick.state === "picked") {
+        chooseLocalCapture({
+          kind: pick.kind,
+          path: pick.path,
+          name: pick.name,
+          sizeBytes: pick.sizeBytes,
+        });
+      } else if (pick.state === "problem") {
+        setError(pick.message);
+      } else if (pick.state === "unavailable") {
+        setNativeDialogAvailable(false); // not for the rest of this session
+        setLocalBrowserOpen(true);
+      }
+    } finally {
+      setPickingFile(false);
+    }
+  };
+  // A saved report on this computer: fetched from the backend and opened as if it had been uploaded.
+  const openLocalReport = async (path: string, name: string) => {
+    setError(null);
+    try {
+      const blob = await fetchLocalReport(path);
+      await processFile(new File([blob], name, { type: "application/json" }));
+    } catch (problem) {
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "That report could not be opened.",
+      );
+    }
+  };
+  const chooseLocalCapture = (capture: ChosenLocalCapture) => {
+    setLocalBrowserOpen(false);
+    if (capture.kind === "report") {
+      void openLocalReport(capture.path, capture.name);
+      return;
+    }
+    // No bytes are needed in the browser: the server holds the capture and, once discovery finishes, the evidence.
+    void processFile(new File([], capture.name), capture.path);
   };
   const closeContextDialog = () => {
     setContextMessage(null);
@@ -951,19 +1111,69 @@ const UploadForm: React.FC<UploadFormProps> = ({
             <span>JSON</span>
           </div>
         </div>
-        {
-          <button
-            type="button"
-            className="file-picker-button"
-            onClick={(event) => {
-              event.stopPropagation();
-              openFilePicker();
-            }}
-          >
-            Choose file
-          </button>
-        }
+        <div
+          className="file-picker-actions"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="file-picker-action">
+            <button
+              type="button"
+              className="file-picker-button"
+              onClick={(event) => {
+                event.stopPropagation();
+                openFilePicker();
+              }}
+            >
+              Upload
+            </button>
+            <span className="file-picker-help">
+              Sends the file through your browser to eleVADR
+              {uploadLimit
+                ? `. Best for captures up to ${formatBytes(uploadLimit)}.`
+                : "."}{" "}
+              Also opens a saved report (.json).
+            </span>
+          </div>
+          {localFilesAvailable && (
+            <div className="file-picker-action">
+              <button
+                type="button"
+                className="file-picker-button"
+                disabled={pickingFile}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void openCapture();
+                }}
+              >
+                {pickingFile ? "Waiting for the file dialog…" : "Open"}
+              </button>
+              <span className="file-picker-help">
+                {pickingFile
+                  ? "A file dialog has opened on this computer. If you do not see it, look behind this window."
+                  : isAnalyzing || contextDialogOpen
+                    ? "A capture is being processed, so only a saved report (.json) can be opened now."
+                    : localFilesScope === "allowed"
+                      ? "Choose a capture or saved report from the folders your administrator made available. Nothing is uploaded."
+                      : "Reads a capture where it is on this computer: no upload and no size limit. Use this for large captures. Also opens a saved report (.json)."}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
+      {localFilesProblem && !localFilesAvailable && (
+        <p className="file-picker-hint" role="status">
+          Open (reading a capture from this computer, with no upload) is not
+          available right now: {localFilesProblem}. You can still use Upload.
+        </p>
+      )}
+      {localBrowserOpen && (
+        <LocalFileBrowser
+          scope={localFilesScope}
+          reportsOnly={isAnalyzing || contextDialogOpen}
+          onChoose={chooseLocalCapture}
+          onClose={() => setLocalBrowserOpen(false)}
+        />
+      )}
 
       {selectedFileName && (
         <div className="selected-file-status" aria-live="polite">

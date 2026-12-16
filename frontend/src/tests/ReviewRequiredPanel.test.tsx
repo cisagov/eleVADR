@@ -8,6 +8,7 @@ import ReviewRequiredPanel, {
   orientationNotice,
   portBasedOtHints,
   reportLimitSummary,
+  unlistedFindingsNotice,
   timingNotice,
 } from "../app/components/ReviewRequiredPanel/ReviewRequiredPanel";
 import { createMockReport } from "./reportFactory";
@@ -344,5 +345,71 @@ describe("OT protocols identified only by port", () => {
     render(<ReviewRequiredPanel report={report} />);
     expect(screen.getByText(/Also on well-known OT ports/)).toBeInTheDocument();
     expect(screen.getByText(/modbus/)).toBeInTheDocument();
+  });
+});
+
+describe("findings that did not fit in the report", () => {
+  const withLimit = (findings: Record<string, unknown> | undefined) => {
+    const report = createMockReport();
+    report.arch_insights = {
+      ...report.arch_insights,
+      analysis_provenance: { report_limits: findings ? { findings } : {} },
+    } as never;
+    return report;
+  };
+
+  it("says what was left out, by severity and by detector, most numerous first", () => {
+    const notice = unlistedFindingsNotice(
+      withLimit({
+        total: 351422,
+        listed: 57,
+        omitted_by_severity: { low: 340000, medium: 11365, unrated: 0 },
+        omitted_by_module: [
+          { module_id: "unknown_rogue_devices", count: 300000 },
+          { module_id: "deprecated_insecure_services_protocols", count: 40000 },
+          { module_id: "weird_protocol_violations", count: 5000 },
+          { module_id: "fourth_one", count: 10 },
+        ],
+        omitted_module_count: 11,
+      }),
+    );
+    expect(notice).toBe(
+      "351,365 detector findings are not listed: 11,365 medium, 340,000 low. " +
+        "Most are from unknown rogue devices (300,000), deprecated insecure services protocols (40,000), weird protocol violations (5,000), among 11 detectors. " +
+        "The most severe findings are listed first.",
+    );
+  });
+
+  it("copes with older reports that say only how many were listed, and with none left out", () => {
+    expect(unlistedFindingsNotice(withLimit({ total: 500, listed: 57 }))).toBe(
+      "443 detector findings are not listed. The most severe findings are listed first.",
+    );
+    expect(
+      unlistedFindingsNotice(withLimit({ total: 1, listed: 0 })),
+    ).toContain("1 detector finding is not listed");
+    expect(
+      unlistedFindingsNotice(withLimit({ total: 60, listed: 60 })),
+    ).toBeNull();
+    expect(unlistedFindingsNotice(withLimit(undefined))).toBeNull();
+    expect(unlistedFindingsNotice(createMockReport())).toBeNull();
+  });
+
+  it("shows it in the Review required panel next to the other limited lists", () => {
+    render(
+      <ReviewRequiredPanel
+        report={withLimit({
+          total: 1000,
+          listed: 57,
+          omitted_by_severity: { low: 943 },
+          omitted_by_module: [{ module_id: "port_host_scanning", count: 943 }],
+          omitted_module_count: 1,
+        })}
+      />,
+    );
+    expect(screen.getByText(/57 of 1,000 findings/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/943 detector findings are not listed: 943 low/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/port host scanning \(943\)/)).toBeInTheDocument();
   });
 });

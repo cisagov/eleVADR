@@ -152,7 +152,7 @@ def run_cases(verbose: bool = True) -> list[str]:
             and "window.scrollTo({" in first_run_tour
             and "initialScrollPosition.current = null" in first_run_tour
             and "Why flagged?" in first_run_tour
-            and "if (step.section) onGoTo(step.section)" in first_run_tour
+            and "if (step.section) goToRef.current(step.section)" in first_run_tour
             and 'classList.add("tour-highlight-target")' in first_run_tour
             and 'classList.remove("tour-highlight-target")' in first_run_tour
             and 'scrollTarget: "network-topology"' in first_run_tour

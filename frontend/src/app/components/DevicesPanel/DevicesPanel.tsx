@@ -34,11 +34,12 @@ const buildDeviceColumns = (
     values: string[],
     key: InvestigationFilter["key"],
     label: string,
+    total?: number,
   ) => {
-    const unique = values.filter(
-      (value, index, items) => value && items.indexOf(value) === index,
-    );
+    // One pass with a set: a list of tens of thousands of names must not cost a comparison per pair.
+    const unique = Array.from(new Set(values.filter(Boolean)));
     if (!unique.length) return <>N/A</>;
+    const hidden = Number(total) - unique.length;
     return (
       <span className="device-pivot-list">
         {unique.map((value, index) => (
@@ -47,6 +48,12 @@ const buildDeviceColumns = (
             {pivot(value, { key, value, label })}
           </React.Fragment>
         ))}
+        {Number.isFinite(hidden) && hidden > 0 ? (
+          <span className="device-pivot-more">
+            {" "}
+            and {hidden.toLocaleString()} more
+          </span>
+        ) : null}
       </span>
     );
   };
@@ -120,7 +127,12 @@ const buildDeviceColumns = (
       ),
       sortable: true,
       render: (_value: unknown, row: Device) =>
-        pivots(row.incoming_services || [], "service", "Service"),
+        pivots(
+          row.incoming_services || [],
+          "service",
+          "Service",
+          row.incoming_services_total,
+        ),
     },
     {
       key: "sent_services",
@@ -132,7 +144,12 @@ const buildDeviceColumns = (
       ),
       sortable: true,
       render: (_value: unknown, row: Device) =>
-        pivots(row.sent_services || [], "service", "Service"),
+        pivots(
+          row.sent_services || [],
+          "service",
+          "Service",
+          row.sent_services_total,
+        ),
     },
   ];
 };

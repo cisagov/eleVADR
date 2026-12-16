@@ -141,6 +141,10 @@ class PortHostScanningModule(AnalysisModule):
                 continue
             findings.append(_host_sweep_finding(source, port, protocol, window))
 
+        # One scan of many hosts or ports is one incident: report it once per source, not once per port or per target.
+        raw_findings = len(findings)
+        findings = _group_by_source(findings)
+
         port_scan_count = sum("port-scan" in finding.tags for finding in findings)
         host_sweep_count = sum("host-sweep" in finding.tags for finding in findings)
 
@@ -149,6 +153,7 @@ class PortHostScanningModule(AnalysisModule):
             findings=findings,
             metrics={
                 "scan_findings": len(findings),
+                "ungrouped_scan_findings": raw_findings,
                 "port_scan_findings": port_scan_count,
                 "host_sweep_findings": host_sweep_count,
                 "port_scan_groups_evaluated": port_scan_groups_evaluated,
@@ -188,7 +193,10 @@ def _best_window(
 ) -> list[dict[str, Any]] | None:
     ordered = sorted(items, key=lambda item: item["timestamp"])
     left = 0
-    best: list[dict[str, Any]] | None = None
+    # The best window is remembered by its position and size. Its distinct count is the size of ``counts`` at that moment,
+    # so nothing has to be rebuilt per row (this used to copy and recount the whole window for every row of a big scan).
+    best_span: tuple[int, int] | None = None
+    best_distinct = 0
     counts: Counter[Any] = Counter()
 
     for right, item in enumerate(ordered):
@@ -200,18 +208,13 @@ def _best_window(
                 del counts[old_key]
             left += 1
 
-        if len(counts) >= minimum_distinct:
-            candidate = ordered[left : right + 1]
-            if best is None:
-                best = candidate
-            else:
-                candidate_distinct = len({distinct_key(x) for x in candidate})
-                best_distinct = len({distinct_key(x) for x in best})
-                if candidate_distinct > best_distinct or (
-                    candidate_distinct == best_distinct and len(candidate) > len(best)
-                ):
-                    best = candidate
-    return best
+        distinct = len(counts)
+        if distinct >= minimum_distinct:
+            size = right - left + 1
+            if best_span is None or distinct > best_distinct or (distinct == best_distinct and size > best_span[1] - best_span[0] + 1):
+                best_span = (left, right)
+                best_distinct = distinct
+    return None if best_span is None else ordered[best_span[0] : best_span[1] + 1]
 
 
 def _port_scan_finding(
@@ -323,6 +326,97 @@ def _host_sweep_finding(source: str, port: int, protocol: str, items: list[dict[
             "zeek_state_counts": dict(sorted(_state_counts(items).items())),
             "evidence_flow_count": len(evidence_items),
             "evidence_truncated": len(items) > MAX_EVIDENCE_FLOWS,
+        },
+    )
+
+
+MAX_GROUPED_PAIRS = 500
+
+
+def _group_by_source(findings: list[Finding]) -> list[Finding]:
+    """Merge the host sweeps (and port scans) of one source and protocol into a single finding each.
+
+    A scan of 20 controllers over 150 ports used to give 150 sweep findings and 20 port-scan findings; it is one event."""
+    groups: dict[tuple[str, str, str], list[Finding]] = defaultdict(list)
+    order: list[Any] = []
+    for finding in findings:
+        meta = finding.metadata
+        key = (str(meta.get("scan_type")), str(meta.get("source")), str(meta.get("protocol")))
+        if len(groups[key]) == 0:
+            order.append(key)
+        groups[key].append(finding)
+    merged: list[Finding] = []
+    for key in order:
+        members = groups[key]
+        merged.append(members[0] if len(members) == 1 else _merge_scans(key[0], key[1], key[2], members))
+    return merged
+
+
+def _merge_scans(scan_type: str, source: str, protocol: str, members: list[Finding]) -> Finding:
+    devices = sorted({device for member in members for device in member.devices})
+    ports = sorted({port for member in members for port in member.ports})
+    targets = sorted({device for member in members for device in member.devices if device != source})
+    pairs: list[dict[str, Any]] = []
+    seen: set[tuple[Any, Any, Any]] = set()
+    for member in members:
+        for pair in member.connection_pairs:
+            marker = (pair.get("destination"), pair.get("port"), pair.get("protocol"))
+            if marker not in seen and len(pairs) < MAX_GROUPED_PAIRS:
+                seen.add(marker)
+                pairs.append(pair)
+    timestamps = sorted(stamp for member in members for stamp in member.timestamps)
+    events = sum(int(member.metadata.get("event_count", 0)) for member in members)
+    failed = sum(float(member.metadata.get("failed_or_incomplete_ratio", 0.0)) * int(member.metadata.get("event_count", 0)) for member in members)
+    ratio = failed / events if events else 0.0
+    states: Counter[str] = Counter()
+    for member in members:
+        states.update(member.metadata.get("zeek_state_counts", {}))
+    confidence = _scan_confidence(max(len(ports), len(targets)), ratio)
+    severity = "high" if confidence == "high" and max(len(ports), len(targets)) >= HIGH_CONFIDENCE_DISTINCT_COUNT else "medium"
+    shown_ports = ", ".join(str(port) for port in ports[:12]) + (f" and {len(ports) - 12} more" if len(ports) > 12 else "")
+    if scan_type == "port_scan":
+        title, tags = "Rapid multi-port scan observed", ["scan", "port-scan", "reconnaissance"]
+        summary = (f"Source {source} attempted connections to {len(ports)} distinct destination ports on {len(targets)} host(s) "
+                   f"({events} attempts). {ratio * 100:.1f}% of observed attempts used Zeek states commonly associated with failed or incomplete connections. "
+                   "The pattern is consistent with port scanning but may also be produced by authorized discovery or vulnerability-scanning tools.")
+        service = f"{protocol} multi-port scan"
+    else:
+        title, tags = "Rapid host sweep observed", ["scan", "host-sweep", "reconnaissance"]
+        summary = (f"Source {source} swept {len(targets)} distinct destination hosts across {len(ports)} {protocol} port(s) ({shown_ports}); {events} attempts. "
+                   f"{ratio * 100:.1f}% of observed attempts used Zeek states commonly associated with failed or incomplete connections. "
+                   "The pattern is consistent with host discovery or service sweeping but may also be generated by authorized management or scanning tools.")
+        service = f"{protocol} sweep of {len(ports)} port(s)"
+    flows: list[dict[str, Any]] = []
+    for member in members:
+        flows.extend(member.flows[: max(1, MAX_EVIDENCE_FLOWS // len(members))])
+    return Finding(
+        title=title,
+        severity=severity,
+        confidence=confidence,
+        detection_basis="heuristic",
+        summary=summary,
+        devices=devices,
+        services=[service],
+        ports=ports,
+        connection_pairs=pairs,
+        flows=flows[:MAX_EVIDENCE_FLOWS],
+        subnets=[],
+        timestamps=timestamps[:MAX_EVIDENCE_FLOWS],
+        tags=tags,
+        metadata={
+            "scan_type": scan_type,
+            "source": source,
+            "protocol": protocol,
+            "grouped_findings": len(members),
+            "distinct_hosts": len(targets),
+            "distinct_ports": len(ports),
+            "destinations": targets[:MAX_GROUPED_PAIRS],
+            "event_count": events,
+            "window_span_seconds": round(max(float(m.metadata.get("window_span_seconds", 0.0)) for m in members), 6),
+            "failed_or_incomplete_ratio": round(ratio, 6),
+            "zeek_state_counts": dict(sorted(states.items())),
+            "evidence_flow_count": min(len(flows), MAX_EVIDENCE_FLOWS),
+            "evidence_truncated": True,
         },
     )
 

@@ -62,7 +62,13 @@ Use the Dashboard/PCAP workflow to choose a packet capture. eleVADR performs con
 
 A completed authenticated analysis produces an immutable report and associates it with the retained capture when applicable.
 
-The default PCAP upload ceiling is 256 MiB. Operators can change it with `ELEVADR_MAX_PCAP_UPLOAD_MB` in `.elevadr-platform.env` when a site requires a different bound.
+**Upload and Open.** The first screen has two buttons. **Upload** sends the file through your browser to eleVADR; it suits captures up to the server's upload limit (shown under the button). **Both buttons also open a saved report (.json)**: Upload sends it through the browser, and Open has the backend read it from disk and hand it to the page, so the file is not uploaded, though a report must be no more than 256 MB. While a capture is being processed, Open offers only saved reports. **Open** reads a capture where it is, with no upload and no size limit, so it is the one to use for large captures. When the backend runs on your own computer, Open shows the operating system's own file dialog (the standard Windows dialog, or zenity or kdialog on Linux, or the macOS one), so it looks the same as any other "Open file" window. The dialog is shown by the backend, so it appears on this computer's screen; if it opens behind the browser, look for it in the taskbar. Where the backend cannot show a dialog (no desktop session, or the tool is missing), Open uses a small folder browser built into the page instead, which lists the folders on this computer. Either way the original file is never changed or moved. It is linked into a private job folder, or copied if it is on another drive, and that link or copy is deleted when the job ends. A copy is still kept in the retained-capture storage when PCAP retention is on, as with any upload. Only `.pcap` and `.pcapng` files can be opened, the file's first bytes must be a real capture header, and network paths (`\\server\share`) are refused (map the share to a drive letter instead). Opening is recorded in the activity log with the file's path. It needs an Analyst or Admin account.
+
+The feature is on by default only when the backend listens on this computer only. On a shared server it stays off, because it would let signed-in users browse the server's folders. `ELEVADR_LOCAL_FILES` overrides this (`on` or `off`; `off` always wins). The operating system's own dialog is used only for a backend that listens on this computer only and has no folder allow-list, because anywhere else it would appear on the server's screen.
+
+**Shared servers: allowed folders.** An administrator can set `ELEVADR_LOCAL_FILES_FOLDERS` to one or more folders, separated by `;` (or `:` on Linux and macOS), for example a drop folder that analysts copy captures into by SFTP or a file share. **Open** then shows the built-in folder browser, and only those folders and what is inside them can be listed or opened. A path that leaves them, whether by `..`, a similarly named sibling folder or a link inside an allowed folder that points elsewhere, is refused. This works even when the backend is not local, and a network share (`\\server\share`) is accepted because the administrator chose it. All signed-in Analysts and Admins see the same allowed folders, so use it for captures that any of them may open, and check that the account running eleVADR can read the folder. The server log lists the allowed folders at start-up and warns about one that does not exist.
+
+The default PCAP upload ceiling is 256 MiB. The web interface asks the server for this limit and, when a chosen capture is larger, says so before uploading and points to "Open" (which has no size limit) instead of failing partway through the upload. Operators can change it with `ELEVADR_MAX_PCAP_UPLOAD_MB` in `.elevadr-platform.env` when a site requires a different bound.
 
 ## 5. Detection Context profiles
 
@@ -208,7 +214,7 @@ Confirm `.elevadr-platform.env` exists and restart through `start_elevadr.bat` s
 
 Confirm Docker is running and that the Zeek image/runtime reported by startup is available. JSON report viewing can still work when Zeek is unavailable, but PCAP discovery/analysis cannot.
 
-When Zeek runs in Docker it is isolated because it parses untrusted capture files: no network, all Linux capabilities dropped except `DAC_OVERRIDE`, no privilege escalation, and limits of 4 GB memory, 2 CPUs and 512 processes (`ELEVADR_ZEEK_MEMORY`, `ELEVADR_ZEEK_CPUS`, `ELEVADR_ZEEK_PIDS`; `0` removes a limit). A run is stopped after one hour (`ELEVADR_ZEEK_TIMEOUT_SECONDS`, `0` disables it). If a very large capture fails with an out-of-memory or time-limit message, raise the matching setting. To check whether the isolation is the cause of a failure, set `ELEVADR_ZEEK_DOCKER_HARDENING=off` temporarily and retry; please report the failure rather than leaving it off. To guard against the image changing, run `python -m backend.runtime.zeek_runtime digest` and add the printed `ELEVADR_ZEEK_IMAGE_DIGEST=sha256:...` line to `.elevadr-platform.env`.
+When Zeek runs in Docker it is isolated because it parses untrusted capture files: no network, all Linux capabilities dropped except `DAC_OVERRIDE`, no privilege escalation, and limits of 4 GB memory, 2 CPUs and 512 processes (`ELEVADR_ZEEK_MEMORY`, `ELEVADR_ZEEK_CPUS`, `ELEVADR_ZEEK_PIDS`; `0` removes a limit). A run is stopped after one hour, or after 15 minutes per gigabyte of capture when that is longer (`ELEVADR_ZEEK_TIMEOUT_SECONDS` sets it exactly; `0` disables it). The cap on Zeek's logs is 2 GiB, or the size of the capture when that is larger (`ELEVADR_ZEEK_MAX_LOG_MB`). If a very large capture fails with an out-of-memory or time-limit message, raise the matching setting. A Zeek process that the system stopped (exit code 137, the usual sign of running out of memory) is reported as such, with the setting to raise; for Docker Desktop, also check that it is allowed that much memory under Settings, Resources. To check whether the isolation is the cause of a failure, set `ELEVADR_ZEEK_DOCKER_HARDENING=off` temporarily and retry; please report the failure rather than leaving it off. To guard against the image changing, run `python -m backend.runtime.zeek_runtime digest` and add the printed `ELEVADR_ZEEK_IMAGE_DIGEST=sha256:...` line to `.elevadr-platform.env`.
 
 ### "eleVADR is busy" or "You already have N analyses in progress"
 
@@ -305,8 +311,12 @@ how long it has been on that module, and how many connections the capture holds,
 the detector works. A module that takes longer than 30 seconds is also written to the server log with its name and the
 number of connections.
 
-A counter that keeps changing means the server is working. The line does not say how far through that module it is. Cancel
+After the detectors finish, the last stage builds the report. On a capture with hundreds of thousands of connections that takes tens of seconds, and the progress line shows it, for example `Summarizing connections: 250,000 of 683,750`. A counter that keeps changing means the server is working. The line does not say how far through that module it is. Cancel
 takes effect when the current module finishes, so on a slow module it can take a moment.
+
+### Disk space for large captures ###
+
+Before Zeek starts, eleVADR estimates what the job will write and checks that the drives have it: Zeek's logs (up to the size of the capture), the temporary files used while detectors run (about twice the logs), and the retained copy of the capture. If a drive does not have enough room, the job stops straight away with a message saying how much is needed and how much is free, instead of failing partway through. If only the retained copy does not fit, the analysis goes on and the report notes that the capture was not kept. Free some space, or move the temporary files (`TMPDIR`) or the retained captures (`ELEVADR_STORAGE_ROOT`) to a larger drive. `ELEVADR_DISK_CHECK=off` skips the check.
 
 ### Very large captures and memory ###
 
@@ -336,6 +346,8 @@ keeping the most relevant entries first:
 - **Findings:** 8 MB of findings (a flood can make a module report thousands). The most severe are kept first, spread across
   modules; each module still shows how many it produced. Change it with `ELEVADR_REPORT_MAX_FINDINGS_MB`.
 
+When findings were left out, "Review required" also says what they were: how many of each severity, and which detectors produced most of them, for example "351,365 detector findings are not listed: 11,365 medium, 340,000 low. Most are from unknown rogue devices (300,000)...". The most severe findings are listed first, so what is left out is the less severe end. The same text appears when you hover over the findings note in the Summary.
+
 Totals, counts, summaries and detector coverage always cover the whole capture. When anything was limited, the Summary says so
 under "Review required", for example "20,000 of 186,742 connections · 5,000 of 90,001 hosts". The limits can be changed with
 the environment variables `ELEVADR_REPORT_MAX_CONNECTIONS`, `ELEVADR_REPORT_MAX_DEVICES` and `ELEVADR_REPORT_MAX_PATHS`
@@ -345,6 +357,12 @@ JSON responses of 8 KB or more are gzip-compressed when the browser accepts it (
 report several times over the wire and speeds up loading it. Set `ELEVADR_RESPONSE_GZIP_LEVEL` to `0` to turn this off or to
 `1`-`9` to trade CPU for size (default `5`). In the browser, a report of 256 KB or more is also parsed in a background worker so
 the page keeps responding while it loads; if a worker cannot start, the browser parses it directly as before.
+
+The "New Service Emergence in OT" detector likewise ignores a TCP attempt that nothing answered (a SYN with no reply, or a reject): the host did not offer a service, so a port scan does not make a finding for every port it probed. Set `ignore_unanswered_attempts` to `false` in `service_baseline_policy` to count them as before. "Service Disappearance / Replacement" ignores unanswered attempts in the same way (`ignore_unanswered_attempts` in `service_disappearance_replacement_policy`), and keeps its summary to the first few names with the true counts ("and 4,992 more (5,000 in all)"). A host that really does show many new services gets its first 50 reported individually and one summary finding for the rest, and the detector's metrics still count them all. A finding's lists of services, ports and devices are cut to 50, 500 and 200 entries, and the finding's `metadata.truncated_lists` records how many there were.
+
+Ports that only received unanswered attempts are not listed as services on the devices either. A device lists up to 500 of the services it used or offered, the busiest first, and says how many there were in all ("and 4,200 more") when the list was cut; the Summary counts this under "Review required" as "service names listed on devices". A report from an older version can list tens of thousands of names per device after a port scan; the web interface cuts each list to 500 names when it opens such a report, with a note, because showing them all would exhaust the browser's memory.
+
+ICMP messages (ping, timestamp requests and the like) have no ports. Zeek stores the message type in the port fields, so they are named by type, for example `icmp/echo-request` or `icmp/timestamp-request`, and shown with no port, instead of as a service on a port such as `icmp/14`.
 
 The numbers in the sidebar and the Summary follow the same rule. Connections and Topology show the unique
 host-pair and protocol connections across the whole capture, not just the listed rows (a report that does not
@@ -410,6 +428,46 @@ security. You are expected to judge every result against what you expect on your
   window, at the capture point.
 - **Unexpected activity is the signal that matters most.** Anything you did not expect, whether or not a detector
   flagged it, is a reason for additional review or a more thorough security evaluation.
+
+## Industrial protocols that need extra Zeek packages (ICSNPP) ##
+
+Stock Zeek understands Modbus/TCP and DNP3. It does **not** understand S7comm, EtherNet/IP and CIP, BACnet, or MMS
+(ICCP/IEC 61850). Those come from the open-source ICSNPP packages for Zeek. eleVADR works without them, but it
+**cannot see inside those protocols**: the traffic still appears as ordinary connections (usually labelled
+"unknown" or by port number), and the detectors that need the protocol logs have nothing to read.
+
+| Protocol | Zeek package | Log files eleVADR reads | Detection modules that need it |
+|---|---|---|---|
+| Siemens S7comm | `icsnpp-s7comm` | `s7comm.log` | `s7comm_unauthorized_write_stop`, `plc_program_logic_firmware_update`, `engineering_workstation_control_burst`, `ics_protocol_error_spike`, and the timing modules (`polling_cadence_disruption`, `controller_communication_jitter`, `ot_asset_gone_silent`) when polling happens inside one long session |
+| EtherNet/IP and CIP | `icsnpp-enip` | `enip.log`, `cip.log` | `enip_cip_write_session_abuses`, `plc_program_logic_firmware_update`, `engineering_workstation_control_burst`, `ics_protocol_error_spike`, and the same timing modules |
+| BACnet | `icsnpp-bacnet` | `bacnet.log`, `bacnet_discovery.log` | `bacnet_discovery_anomalies` |
+| MMS (ICCP/TASE.2, IEC 61850) | `icsnpp-mms` | `mms.log` | `iccp_tase2_detected` (full evidence) |
+
+`ot_protocol_exposure` also uses these logs. Modbus and DNP3 detectors work with stock Zeek.
+
+**What you see without them.** A capture full of S7, EtherNet/IP or BACnet traffic produces no S7, CIP or BACnet
+findings. This is not a clean result. It means the evidence was not there to examine, for example a PLC "STOP"
+command inside S7 is invisible. Connection-level detectors (scans, new conversation pairs, new services, resets)
+still work, because they only need `conn.log`.
+
+**How to tell.** Open the report's **Detector Coverage** panel (Findings section). A module whose protocol logs are
+missing is listed as `insufficient_inputs`, and `coverage.inputs_missing` names the absent log (for example
+`s7comm`). If that list names a protocol you do run, the packages are missing or the capture point does not see that
+traffic.
+
+**How to add them.**
+
+- *Native Zeek:* install the packages with Zeek's package manager, for example `zkg install icsnpp-s7comm
+  icsnpp-enip icsnpp-bacnet`, make sure they load (`zeek -N` lists them), and point eleVADR at that Zeek with
+  `ELEVADR_ZEEK_COMMAND` or by putting it on `PATH`.
+- *Docker:* the default `zeek/zeek:9.0.0` image does not include them. Build your own image that adds the packages
+  on top of it, and set `ELEVADR_ZEEK_DOCKER_IMAGE` to it. If you use `ELEVADR_ZEEK_IMAGE_DIGEST` to pin the image,
+  re-run `python -m backend.runtime.zeek_runtime digest` for the new image.
+
+Confirm after installing by analysing a capture you know contains the protocol and checking that the Detector
+Coverage panel no longer lists it as `insufficient_inputs`. The packages are third-party software with their own
+release schedule: check that the versions you install support your Zeek version, and test them before relying on
+them. This guide has not been verified against a custom image.
 
 ## Reading detector coverage ##
 

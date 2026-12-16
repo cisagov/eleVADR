@@ -132,7 +132,7 @@ def _service_emergence_findings(monkeypatch, correct: bool) -> list:
         rows.append(conn(ts=1000.0 + i * 10, uid=f"N{i}", **{"id.orig_p": 40000 + i, "history": "ShADadfF"}))
         rows.append(reversed_row(52000 + i, ts=1000.0 + i * 10 + 1, uid=f"R{i}"))
     connections = [_normalize_row(dict(r), "conn") for r in rows]
-    metadata = {"segments": [{"cidr": "10.10.10.0/24", "name": "OT", "role": "OT"}]}
+    metadata = {"segments": [{"cidr": "10.10.10.0/24", "name": "OT", "role": "OT"}], "service_baseline_policy": {"group_services_per_host": False}}
     result = modules["new_service_emergence_ot"].analyze(context_type(connections=connections, metadata=metadata))
     return list(result.findings if hasattr(result, "findings") else result.get("findings", []))
 

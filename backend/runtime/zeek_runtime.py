@@ -26,6 +26,14 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from backend.integration.detector_runtime import ensure_detector_package
+from backend.runtime.capture_limits import (
+    ROW_FILE_FACTOR,
+    check_free_space,
+    estimate_logs_bytes,
+    explain_zeek_exit,
+    scaled_log_cap_bytes,
+    scaled_timeout_seconds,
+)
 
 DEFAULT_ZEEK_DOCKER_IMAGE = "zeek/zeek:9.0.0"
 DEFAULT_ZEEK_TIMEOUT_SECONDS = 3600.0
@@ -138,6 +146,7 @@ def _run_zeek_with_activity(
     docker_container: str | None = None,
     timeout_seconds: float | None = None,
     max_output_bytes: int | None = None,
+    docker: bool = False,
 ) -> None:
     """Report observed log activity without inventing packet-based completion percentages.
 
@@ -194,7 +203,8 @@ def _run_zeek_with_activity(
             output.seek(0)
             detail = output.read()[-4000:].strip() or f"exit code {process.returncode}"
             logging.getLogger("elevadr.zeek").warning("Zeek exited with code %s:\n%s", process.returncode, detail)
-            raise RuntimeError(f"Zeek execution failed: {detail}")
+            explained = explain_zeek_exit(process.returncode, detail, docker=docker, memory_setting=os.environ.get("ELEVADR_ZEEK_MEMORY", "4g").strip() or "4g")
+            raise RuntimeError(explained or f"Zeek execution failed: {detail}")
     _emit(progress, "zeek-running", None, "Zeek finished processing capture; preparing logs…", f"Elapsed {int(time.monotonic() - started)}s")
 
 
@@ -220,32 +230,34 @@ class ZeekOutputTooLarge(RuntimeError):
     """Zeek's logs grew past the configured size, which would exhaust memory when parsed."""
 
 
-DEFAULT_ZEEK_MAX_LOG_MB = 2048
+DEFAULT_ZEEK_MAX_LOG_MB = 2048  # the base cap; a capture larger than this raises it (see capture_limits)
 
 
-def _zeek_max_output_bytes() -> int | None:
-    """``ELEVADR_ZEEK_MAX_LOG_MB``: cap on total Zeek log size (default 2048 MiB); 0 disables it.
+def _zeek_max_output_bytes(capture_bytes: int | None = None) -> int | None:
+    """``ELEVADR_ZEEK_MAX_LOG_MB``: cap on total Zeek log size; 0 disables it.
 
-    The parser loads whole logs into memory, so an unbounded log from a crafted capture is a
-    denial-of-service vector.
+    Unset, the cap is 2048 MiB or the size of the capture when that is larger. The logs are read as a stream, so
+    the cap now protects the disk from a crafted capture that makes Zeek write far more than it read.
     """
     raw = os.environ.get("ELEVADR_ZEEK_MAX_LOG_MB", "").strip()
-    try:
-        value = float(raw) if raw else float(DEFAULT_ZEEK_MAX_LOG_MB)
-    except ValueError:
-        value = float(DEFAULT_ZEEK_MAX_LOG_MB)
-    return int(value * 1024 * 1024) if value > 0 else None
-
-
-def _zeek_timeout_seconds() -> float | None:
-    """``ELEVADR_ZEEK_TIMEOUT_SECONDS``: default one hour; 0 (or negative) disables the limit."""
-    raw = os.environ.get("ELEVADR_ZEEK_TIMEOUT_SECONDS", "").strip()
     if not raw:
-        return DEFAULT_ZEEK_TIMEOUT_SECONDS
+        return scaled_log_cap_bytes(capture_bytes)
     try:
         value = float(raw)
     except ValueError:
-        return DEFAULT_ZEEK_TIMEOUT_SECONDS
+        return scaled_log_cap_bytes(capture_bytes)
+    return int(value * 1024 * 1024) if value > 0 else None
+
+
+def _zeek_timeout_seconds(capture_bytes: int | None = None) -> float | None:
+    """``ELEVADR_ZEEK_TIMEOUT_SECONDS``: one hour, or longer for a big capture; 0 (or negative) disables the limit."""
+    raw = os.environ.get("ELEVADR_ZEEK_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return scaled_timeout_seconds(capture_bytes)
+    try:
+        value = float(raw)
+    except ValueError:
+        return scaled_timeout_seconds(capture_bytes)
     return value if value > 0 else None
 
 
@@ -405,6 +417,13 @@ def _ensure_docker_image(runtime: ZeekRuntime, progress: ProgressCallback | None
     _pull_docker_image(runtime, progress)
 
 
+def _size_of(path: Path) -> int | None:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
 def _runtime_policy_copy(output_path: Path) -> Path:
     if not RUNTIME_POLICY.exists():
         raise RuntimeError(f"eleVADR Zeek runtime policy is missing: {RUNTIME_POLICY}")
@@ -419,7 +438,7 @@ def _run_native(runtime: ZeekRuntime, pcap_path: Path, output_path: Path, progre
     _run_zeek_with_activity(
         [*runtime.command, "-r", str(pcap_path), *PASSWORD_CAPTURE_OPTIONS, str(policy_path)],
         output_path=output_path, progress=progress, cwd=output_path, runtime_label=runtime.label,
-        timeout_seconds=_zeek_timeout_seconds(), max_output_bytes=_zeek_max_output_bytes(),
+        timeout_seconds=_zeek_timeout_seconds(_size_of(pcap_path)), max_output_bytes=_zeek_max_output_bytes(_size_of(pcap_path)),
     )
 
 
@@ -466,8 +485,8 @@ def _run_docker(runtime: ZeekRuntime, pcap_path: Path, output_path: Path, progre
     try:
         _run_zeek_with_activity(
             command, output_path=output_path, progress=progress, runtime_label=runtime.label,
-            docker_container=container_name, timeout_seconds=_zeek_timeout_seconds(),
-            max_output_bytes=_zeek_max_output_bytes(),
+            docker_container=container_name, timeout_seconds=_zeek_timeout_seconds(_size_of(pcap_path)),
+            max_output_bytes=_zeek_max_output_bytes(_size_of(pcap_path)), docker=True,
         )
     except RuntimeError as exc:
         message = str(exc)
@@ -502,6 +521,12 @@ def run_zeek_on_pcap(
         output_path.mkdir(parents=True, exist_ok=True)
 
     _emit(progress, "preparing", 1, "Preparing packet capture…", pcap_path.name)
+    capture_bytes = _size_of(pcap_path) or 0
+    logs_estimate = estimate_logs_bytes(capture_bytes, _zeek_max_output_bytes(capture_bytes))
+    check_free_space([
+        ("Zeek's logs", output_path, logs_estimate),
+        ("the temporary files used while detectors run", Path(tempfile.gettempdir()), int(logs_estimate * ROW_FILE_FACTOR)),
+    ])
     runtime = resolve_zeek_runtime()
     if runtime.kind == "docker":
         _run_docker(runtime, pcap_path, output_path, progress)

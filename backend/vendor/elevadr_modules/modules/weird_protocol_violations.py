@@ -5,6 +5,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._grouping import group_by, merge_findings
 
 
 # Zeek weird names vary by analyzer/version.  Classification is therefore based
@@ -61,6 +62,7 @@ CATEGORY_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
+GROUP_MIN_LOW_PER_CATEGORY = 4
 MAX_EVIDENCE_EVENTS = 10
 
 # Weirds that are frequently caused by capture truncation/snaplen, packet loss, or
@@ -213,11 +215,26 @@ class WeirdProtocolViolationsModule(AnalysisModule):
                 )
             )
 
+        # Many different low-severity weirds of one kind (e.g. a dozen TCP state oddities) are one piece of context.
+        ungrouped = len(findings)
+        findings, by_category = group_by(findings, lambda f: f.metadata.get("category") if f.severity in ("low", "informational") else None, GROUP_MIN_LOW_PER_CATEGORY)
+        for category, members in by_category.items():
+            names = sorted({str(m.metadata.get("weird_name")) for m in members})
+            events = sum(int(m.metadata.get("event_count", 0)) for m in members)
+            findings.append(merge_findings(
+                members,
+                title=f"{len(names)} low-severity Zeek weird types ({category}): {events} events",
+                summary=(f"Zeek recorded {events} weird event(s) of {len(names)} kinds in the '{category}' category ({', '.join(names[:8])}{', ...' if len(names) > 8 else ''}), each individually low severity. "
+                         "Treat these primarily as capture/data-quality context unless corroborated by other evidence."),
+                extra_tags=["summary", category],
+                metadata={"weird_names": names, "category": category, "event_count": events, "disposition": "summary"},
+            ))
         return ModuleResult(
             module_id=self.metadata.id,
             findings=findings,
             metrics={
                 "weird_findings": len(findings),
+                "ungrouped_findings": ungrouped,
                 "weird_events": len(weird_rows),
                 "unique_weird_names": len({name for _, name in grouped}),
                 "affected_devices": len(affected_devices),

@@ -1,0 +1,143 @@
+.local-browser-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(16, 42, 67, 0.55);
+  padding: 16px;
+}
+
+.local-browser-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(720px, 100%);
+  max-height: min(640px, 92vh);
+  padding: 18px 20px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 18px 48px rgba(16, 42, 67, 0.35);
+}
+
+.local-browser-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.local-browser-header h2 {
+  margin: 0;
+  font-size: var(--text-lg, 1.15rem);
+  color: #102a43;
+}
+
+.local-browser-note {
+  margin: 0;
+  color: #52606d;
+  font-size: var(--text-sm);
+}
+
+.local-browser-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.local-browser-path label {
+  font-weight: 700;
+  color: #264d68;
+}
+
+.local-browser-path input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid #b8cbd9;
+  border-radius: 6px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: var(--text-sm);
+}
+
+.local-browser-path button,
+.local-browser-roots button,
+.local-browser-close {
+  appearance: none;
+  cursor: pointer;
+  padding: 6px 12px;
+  border: 1px solid #b8cbd9;
+  border-radius: 6px;
+  background: #fff;
+  color: #264d68;
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+
+.local-browser-path button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.local-browser-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.local-browser-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fdecea;
+  color: #8a1c1c;
+  font-size: var(--text-sm);
+}
+
+.local-browser-list {
+  flex: 1;
+  min-height: 160px;
+  overflow: auto;
+  border: 1px solid #d9e2ec;
+  border-radius: 6px;
+}
+
+.local-browser-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid #eef2f6;
+  background: #fff;
+  color: #102a43;
+  text-align: left;
+  cursor: pointer;
+}
+
+.local-browser-row:hover,
+.local-browser-row:focus-visible {
+  background: #f0f6fb;
+  outline: none;
+}
+
+.local-browser-row.is-capture .local-browser-name {
+  font-weight: 700;
+}
+
+.local-browser-meta {
+  color: #627d98;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.local-browser-empty {
+  margin: 0;
+  padding: 14px 12px;
+  color: #627d98;
+  font-size: var(--text-sm);
+}

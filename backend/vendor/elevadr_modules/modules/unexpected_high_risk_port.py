@@ -5,6 +5,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._grouping import is_unanswered_tcp
 
 
 # Expected service-to-port mappings. These intentionally include common alternate
@@ -108,6 +109,7 @@ class UnexpectedHighRiskPortModule(AnalysisModule):
         groups: dict[tuple[str, int, str, tuple[str, ...]], list[dict[str, Any]]] = defaultdict(list)
         skipped_missing_port = 0
         skipped_no_issue = 0
+        skipped_unanswered = 0
 
         for row in context.connections:
             port = _as_int(row.get("destination_port", row.get("id.resp_p")))
@@ -115,6 +117,9 @@ class UnexpectedHighRiskPortModule(AnalysisModule):
             services = _services(row.get("service"))
             if port is None:
                 skipped_missing_port += 1
+                continue
+            if is_unanswered_tcp(row):
+                skipped_unanswered += 1
                 continue
 
             issue_types: list[str] = []
@@ -264,6 +269,7 @@ class UnexpectedHighRiskPortModule(AnalysisModule):
                 "high_risk_ports": dict(sorted(HIGH_RISK_PORTS.items())),
                 "skipped_missing_destination_port": skipped_missing_port,
                 "skipped_no_issue": skipped_no_issue,
+                "skipped_unanswered_attempts": skipped_unanswered,
                 "notes": [
                     "Zeek application identification is used when available; the module does not infer a protocol solely from its destination port.",
                     "Common alternate service ports are included in the expected-port map to reduce false positives.",

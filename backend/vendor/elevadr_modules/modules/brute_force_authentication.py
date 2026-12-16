@@ -5,10 +5,12 @@ from typing import Any, Callable
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._grouping import group_by, merge_findings
 
 WINDOW_SECONDS = 60.0
 MIN_PROTOCOL_FAILURES = 5
 MIN_CONNECTION_ATTEMPTS = 8
+GROUP_MIN_TARGETS = 4
 MAX_EVIDENCE_FLOWS = 50
 FAILED_CONN_STATES = {"S0", "REJ", "RSTO", "RSTR", "SH", "SHR", "OTH"}
 
@@ -89,6 +91,24 @@ class BruteForceAuthenticationModule(AnalysisModule):
                 if window:
                     findings.append(_connection_heuristic_finding(protocol, label, source, destination, window))
 
+        # Connection-level guesses from one source against many targets are one scan-like event; application-level failures stay separate.
+        ungrouped = len(findings)
+        findings, by_source = group_by(findings, lambda f: f.metadata.get("source") if "connection-heuristic" in f.tags else None, GROUP_MIN_TARGETS)
+        for source, members in by_source.items():
+            targets = sorted({str(m.metadata.get("destination")) for m in members})
+            protocols = sorted({str(m.metadata.get("protocol")) for m in members})
+            labels = sorted({s for m in members for s in m.services})
+            attempts = sum(int(m.metadata.get("attempt_count", 0)) for m in members)
+            findings.append(merge_findings(
+                members,
+                title=f"Possible brute-force activity from {source} against {len(targets)} hosts",
+                summary=(f"Observed {attempts} failed or incomplete connection attempt(s) from {source} to {len(targets)} hosts on {', '.join(labels)} "
+                         f"({', '.join(targets[:6])}{', ...' if len(targets) > 6 else ''}). Zeek did not provide application-level authentication failures, "
+                         "so this is a low-confidence indicator of possible automated guessing rather than proof of brute-force authentication."),
+                extra_tags=["fan-out"],
+                metadata={"protocol": protocols[0] if len(protocols) == 1 else "multiple", "protocols": protocols, "source": source, "destinations": targets[:500],
+                          "attempt_count": attempts, "authentication_confirmed": False},
+            ))
         counts = Counter(f.metadata.get("protocol", "unknown") for f in findings)
         inspected = [name for name in ("http", "ssh", "kerberos", "ntlm", "rdp", "vnc", "conn") if context.log(name)]
         skipped = [name for name in ("http", "ssh", "kerberos", "ntlm", "rdp", "vnc") if not context.log(name)]
@@ -98,6 +118,7 @@ class BruteForceAuthenticationModule(AnalysisModule):
             findings=findings,
             metrics={
                 "brute_force_findings": len(findings),
+                "ungrouped_findings": ungrouped,
                 "protocol_log_failure_events": len(events),
                 "findings_by_protocol": dict(sorted(counts.items())),
                 "affected_sources": len({f.metadata.get("source") for f in findings if f.metadata.get("source")}),

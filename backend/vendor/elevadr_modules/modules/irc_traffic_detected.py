@@ -5,6 +5,7 @@ from typing import Any
 
 from elevadr_modules.models import AnalysisContext, Finding, ModuleResult
 from elevadr_modules.modules.base import AnalysisModule, ModuleMetadata
+from elevadr_modules.modules._grouping import is_unanswered_tcp
 
 MAX_EVIDENCE_ROWS = 50
 STANDARD_IRC_PORTS = {6667, 6697}
@@ -34,6 +35,7 @@ class IrcTrafficDetectedModule(AnalysisModule):
         explicit_service_candidates = 0
         nonstandard_explicit_candidates = 0
         skipped_allowlisted = 0
+        skipped_unanswered = 0
 
         for row in context.connections:
             src = _text(_first(row, "source_ip", "id.orig_h"))
@@ -42,6 +44,9 @@ class IrcTrafficDetectedModule(AnalysisModule):
                 continue
             if src in allowed_hosts or dst in allowed_hosts or (src, dst) in allowed_pairs:
                 skipped_allowlisted += 1
+                continue
+            if is_unanswered_tcp(row):
+                skipped_unanswered += 1
                 continue
             proto = _text(_first(row, "protocol", "proto")).lower()
             port = _as_int(_first(row, "destination_port", "id.resp_p"))
@@ -71,6 +76,7 @@ class IrcTrafficDetectedModule(AnalysisModule):
                 "nonstandard_explicit_candidates": nonstandard_explicit_candidates,
                 "irc_findings": len(findings),
                 "skipped_allowlisted": skipped_allowlisted,
+                "skipped_unanswered_attempts": skipped_unanswered,
             },
             evidence={
                 "inspected_logs": ["conn"],

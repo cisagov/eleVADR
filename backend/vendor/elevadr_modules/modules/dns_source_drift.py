@@ -25,10 +25,18 @@ class DnsSourceDriftModule(AnalysisModule):
 
 def _norm(r):
     c=str(_first(r,'source_ip','id.orig_h','client_ip') or '').strip(); s=str(_first(r,'destination_ip','id.resp_h','server_ip','resolver_ip') or '').strip()
-    if not c or not s:return None
+    if not c or not s or _group_address(s):return None
     try:t=float(_first(r,'timestamp','ts'))
     except (TypeError,ValueError):t=None
     return {'client':c,'resolver':s,'ts':t,'raw':r}
+def _group_address(value):
+    """mDNS (224.0.0.251), LLMNR (224.0.0.252, ff02::1:3) and broadcasts are name lookups on the local link, not a choice of DNS resolver."""
+    import ipaddress
+    try:
+        ip=ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return ip.is_multicast or value=='255.255.255.255'
 def _policy(m):
     v=m.get('dns_source_drift_policy'); return dict(v) if isinstance(v,dict) else {}
 def _first(r,*ks):
