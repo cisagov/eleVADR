@@ -1,4 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { ElevadrReport, Device } from "../../types/Report";
 import { InvestigationFilter, SelectedEntity } from "../../types/Investigation";
@@ -85,22 +91,6 @@ function deviceIps(device: Device): string[] {
   return device.ip_addresses || device.ipv4_ips || [];
 }
 
-function classify(
-  ip: string,
-  report: ElevadrReport,
-): { type: DeviceType; device?: Device } {
-  const groups: [DeviceType, Device[]][] = [
-    ["OT", report.modules.ot_devices],
-    ["IT", report.modules.it_devices],
-    ["Edge", report.modules.edge_devices],
-  ];
-  for (const [type, devices] of groups) {
-    const device = devices.find((item) => deviceIps(item).includes(ip));
-    if (device) return { type, device };
-  }
-  return { type: "Unknown" };
-}
-
 function serviceList(device?: Device): string[] {
   if (!device) return [];
   return [
@@ -130,6 +120,28 @@ function defaultPosition(
   return {
     x: base.x + Math.cos(angle) * radius,
     y: base.y + Math.sin(angle) * radius * 0.72,
+  };
+}
+
+function groupedPosition(
+  index: number,
+  total: number,
+  groupIndex: number,
+  groupTotal: number,
+): Point {
+  const columns = Math.max(1, Math.ceil(Math.sqrt(groupTotal)));
+  const rows = Math.max(1, Math.ceil(groupTotal / columns));
+  const col = groupIndex % columns;
+  const row = Math.floor(groupIndex / columns);
+  const centerX =
+    columns === 1 ? WIDTH / 2 : 120 + col * (800 / Math.max(1, columns - 1));
+  const centerY =
+    rows === 1 ? HEIGHT / 2 : 120 + row * (360 / Math.max(1, rows - 1));
+  const angle = (Math.PI * 2 * index) / Math.max(1, total);
+  const radius = Math.min(90, 26 + total * 5);
+  return {
+    x: centerX + Math.cos(angle) * radius,
+    y: centerY + Math.sin(angle) * radius,
   };
 }
 
@@ -251,6 +263,8 @@ const NetworkTopology: React.FC<Props> = ({
   };
   useEffect(() => {
     if (queryOpen) void refreshSavedQueries();
+    // Load the saved queries each time the panel opens; the loader is recreated on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryOpen]);
   const saveGraphQuery = async () => {
     setQueryBusy(true);
@@ -512,6 +526,18 @@ const NetworkTopology: React.FC<Props> = ({
         item.count,
       ),
     );
+    // A limited report lists at least one record for every distinct connection and says how many records each stands
+    // for (record_count), so the edges are complete and their counts match the capture rather than the listed rows.
+    const listed = new Map<
+      string,
+      {
+        source: string;
+        target: string;
+        service: string;
+        rows: number;
+        records: number;
+      }
+    >();
     report.modules.connection_success_panel.connections.forEach((item) => {
       if (item["src_endpoint.ip"] && item["dst_endpoint.ip"]) {
         const service =
@@ -520,9 +546,27 @@ const NetworkTopology: React.FC<Props> = ({
           (item["dst_endpoint.port"]
             ? `Port ${item["dst_endpoint.port"]}`
             : "Connection");
-        add(item["src_endpoint.ip"]!, item["dst_endpoint.ip"]!, service, 1);
+        const source = item["src_endpoint.ip"]!;
+        const target = item["dst_endpoint.ip"]!;
+        const id = `${source}|${target}|${service}`;
+        const prior = listed.get(id);
+        listed.set(id, {
+          source,
+          target,
+          service,
+          rows: (prior?.rows ?? 0) + 1,
+          records: Math.max(prior?.records ?? 0, item.record_count ?? 0),
+        });
       }
     });
+    listed.forEach((edge) =>
+      add(
+        edge.source,
+        edge.target,
+        edge.service,
+        Math.max(edge.rows, edge.records),
+      ),
+    );
 
     return [...edgeMap.values()].sort((a, b) => b.count - a.count);
   }, [report, findingIndex]);
@@ -653,43 +697,48 @@ const NetworkTopology: React.FC<Props> = ({
     return { assetsByIp, segmentsByKey };
   }, [contextArchitecture]);
 
-  const architectureFor = (ip: string, type: DeviceType, subnet: string) => {
-    const asset = contextLookup.assetsByIp.get(ip);
-    const segmentName = asset
-      ? String(asset.segment || asset.segmentId || "")
-      : "";
-    const segment =
-      contextLookup.segmentsByKey.get(subnet) ||
-      (segmentName ? contextLookup.segmentsByKey.get(segmentName) : undefined);
-    const rawRole = String(asset?.role || segment?.role || "")
-      .trim()
-      .toLowerCase();
-    const roleGroup =
-      rawRole === "ot"
-        ? "OT"
-        : rawRole === "it"
-          ? "IT"
-          : rawRole === "dmz"
-            ? "DMZ"
-            : rawRole === "infrastructure"
-              ? "Network"
-              : type === "Edge"
+  const architectureFor = useCallback(
+    (ip: string, type: DeviceType, subnet: string) => {
+      const asset = contextLookup.assetsByIp.get(ip);
+      const segmentName = asset
+        ? String(asset.segment || asset.segmentId || "")
+        : "";
+      const segment =
+        contextLookup.segmentsByKey.get(subnet) ||
+        (segmentName
+          ? contextLookup.segmentsByKey.get(segmentName)
+          : undefined);
+      const rawRole = String(asset?.role || segment?.role || "")
+        .trim()
+        .toLowerCase();
+      const roleGroup =
+        rawRole === "ot"
+          ? "OT"
+          : rawRole === "it"
+            ? "IT"
+            : rawRole === "dmz"
+              ? "DMZ"
+              : rawRole === "infrastructure"
                 ? "Network"
-                : type;
-    const rawPurdue = String(
-      asset?.purdueLevel ||
-        asset?.purdue_level ||
-        segment?.purdueLevel ||
-        segment?.purdue_level ||
-        "",
-    ).trim();
-    const purdueLevel = rawPurdue
-      ? rawPurdue.toLowerCase().startsWith("level")
-        ? rawPurdue
-        : `Level ${rawPurdue}`
-      : "Unassigned";
-    return { roleGroup: roleGroup || "Unknown", purdueLevel };
-  };
+                : type === "Edge"
+                  ? "Network"
+                  : type;
+      const rawPurdue = String(
+        asset?.purdueLevel ||
+          asset?.purdue_level ||
+          segment?.purdueLevel ||
+          segment?.purdue_level ||
+          "",
+      ).trim();
+      const purdueLevel = rawPurdue
+        ? rawPurdue.toLowerCase().startsWith("level")
+          ? rawPurdue
+          : `Level ${rawPurdue}`
+        : "Unassigned";
+      return { roleGroup: roleGroup || "Unknown", purdueLevel };
+    },
+    [contextLookup],
+  );
 
   const baseNodes = useMemo<Omit<Node, "x" | "y">[]>(() => {
     const degree = new Map<string, number>();
@@ -777,8 +826,7 @@ const NetworkTopology: React.FC<Props> = ({
     selectedClass,
     selectedSubnet,
     activeService,
-    contextArchitecture,
-    contextLookup,
+    architectureFor,
     deviceIndex,
   ]);
 
@@ -792,45 +840,30 @@ const NetworkTopology: React.FC<Props> = ({
     return ids;
   }, [edges, focusedNodeId]);
 
-  const groupKeyFor = (node: Omit<Node, "x" | "y"> | Node): string => {
-    if (layoutMode === "subnet") return node.subnet;
-    if (layoutMode === "role") return node.roleGroup;
-    if (layoutMode === "purdue") return node.purdueLevel;
-    return node.type;
-  };
+  const groupKeyFor = useCallback(
+    (node: Omit<Node, "x" | "y"> | Node): string => {
+      if (layoutMode === "subnet") return node.subnet;
+      if (layoutMode === "role") return node.roleGroup;
+      if (layoutMode === "purdue") return node.purdueLevel;
+      return node.type;
+    },
+    [layoutMode],
+  );
 
-  const groupedPosition = (
-    index: number,
-    total: number,
-    groupIndex: number,
-    groupTotal: number,
-  ): Point => {
-    const columns = Math.max(1, Math.ceil(Math.sqrt(groupTotal)));
-    const rows = Math.max(1, Math.ceil(groupTotal / columns));
-    const col = groupIndex % columns;
-    const row = Math.floor(groupIndex / columns);
-    const centerX =
-      columns === 1 ? WIDTH / 2 : 120 + col * (800 / Math.max(1, columns - 1));
-    const centerY =
-      rows === 1 ? HEIGHT / 2 : 120 + row * (360 / Math.max(1, rows - 1));
-    const angle = (Math.PI * 2 * index) / Math.max(1, total);
-    const radius = Math.min(90, 26 + total * 5);
-    return {
-      x: centerX + Math.cos(angle) * radius,
-      y: centerY + Math.sin(angle) * radius,
-    };
-  };
-
-  const layoutPosition = (
-    node: Omit<Node, "x" | "y">,
-    index: number,
-    total: number,
-    groupIndex = 0,
-    groupTotal = 1,
-  ): Point => {
-    if (layoutMode === "class") return defaultPosition(node.type, index, total);
-    return groupedPosition(index, total, groupIndex, groupTotal);
-  };
+  const layoutPosition = useCallback(
+    (
+      node: Omit<Node, "x" | "y">,
+      index: number,
+      total: number,
+      groupIndex = 0,
+      groupTotal = 1,
+    ): Point => {
+      if (layoutMode === "class")
+        return defaultPosition(node.type, index, total);
+      return groupedPosition(index, total, groupIndex, groupTotal);
+    },
+    [layoutMode],
+  );
 
   useEffect(() => {
     setPositions((current) => {
@@ -874,7 +907,7 @@ const NetworkTopology: React.FC<Props> = ({
       }
       return next;
     });
-  }, [baseNodes, layoutMode]);
+  }, [baseNodes, layoutMode, groupKeyFor, layoutPosition]);
 
   // Cluster drill-down restricts rendering only; saved queries still inspect
   // all report-derived relationships independently of the display budget.
@@ -887,7 +920,7 @@ const NetworkTopology: React.FC<Props> = ({
     return [...groups.entries()].sort(
       (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
     );
-  }, [baseNodes, layoutMode]);
+  }, [baseNodes, groupKeyFor]);
   useEffect(() => {
     setClusterFocus("");
     setClusterRenderLimit(24);
@@ -925,7 +958,7 @@ const NetworkTopology: React.FC<Props> = ({
     neighborsOnly,
     focusedNeighborIds,
     clusterFocus,
-    layoutMode,
+    groupKeyFor,
   ]);
 
   useEffect(() => {
@@ -989,21 +1022,9 @@ const NetworkTopology: React.FC<Props> = ({
         count: members.length,
       };
     });
-  }, [layoutMode, nodes]);
+  }, [layoutMode, groupKeyFor, nodes]);
 
   const maxDegree = Math.max(1, ...nodes.map((node) => node.degree));
-
-  const graphPoint = (clientX: number, clientY: number): Point => {
-    const svg = svgRef.current;
-    if (!svg) return { x: 0, y: 0 };
-    const rect = svg.getBoundingClientRect();
-    const localX = ((clientX - rect.left) / rect.width) * WIDTH;
-    const localY = ((clientY - rect.top) / rect.height) * HEIGHT;
-    return {
-      x: (localX - viewport.x) / viewport.scale,
-      y: (localY - viewport.y) / viewport.scale,
-    };
-  };
 
   const inspectEdge = (edge: Edge) => {
     if (dragRef.current?.moved) return;
@@ -1254,7 +1275,7 @@ const NetworkTopology: React.FC<Props> = ({
       }, 0);
   };
 
-  const fittedViewport = (): Viewport | null => {
+  const fittedViewport = useCallback((): Viewport | null => {
     if (!nodes.length) return null;
     const xs = nodes.map((node) => node.x),
       ys = nodes.map((node) => node.y);
@@ -1277,7 +1298,7 @@ const NetworkTopology: React.FC<Props> = ({
       x: WIDTH / 2 - ((minX + maxX) / 2) * scale,
       y: HEIGHT / 2 - ((minY + maxY) / 2) * scale,
     };
-  };
+  }, [nodes]);
 
   const fitToView = () => {
     const next = fittedViewport();
@@ -1334,7 +1355,7 @@ const NetworkTopology: React.FC<Props> = ({
       window.removeEventListener("beforeprint", beforePrint);
       window.removeEventListener("afterprint", afterPrint);
     };
-  }, [viewport, nodes]);
+  }, [viewport, nodes, fittedViewport]);
 
   useEffect(
     () => () => {
@@ -1391,10 +1412,6 @@ const NetworkTopology: React.FC<Props> = ({
     URL.revokeObjectURL(url);
   };
 
-  const suspiciousCount = visibleEdges.filter((edge) => edge.suspicious).length;
-  const findingRelatedCount = visibleEdges.filter(
-    (edge) => edge.findingRelated || edge.suspicious,
-  ).length;
   const nodeBudgetReached = baseNodes.length >= NODE_LIMITS[preset];
   const edgeBudgetReached =
     edges.length >= EDGE_LIMITS[preset] && rawEdges.length > edges.length;

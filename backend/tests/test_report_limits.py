@@ -85,7 +85,7 @@ def test_listed_connections_keep_their_time_order(monkeypatch) -> None:
     monkeypatch.setenv("ELEVADR_REPORT_MAX_CONNECTIONS", "0")
     everything = [json.dumps(c, sort_keys=True) for c in _build(rows)["modules"]["connection_success_panel"]["connections"]]
     monkeypatch.setenv("ELEVADR_REPORT_MAX_CONNECTIONS", "300")
-    listed = [json.dumps(c, sort_keys=True) for c in _build(rows)["modules"]["connection_success_panel"]["connections"]]
+    listed = [json.dumps({k: v for k, v in c.items() if k != "record_count"}, sort_keys=True) for c in _build(rows)["modules"]["connection_success_panel"]["connections"]]
     assert len(listed) == 300
     position = 0
     for item in listed:  # the limited list must be a subsequence of the full one, in the same order
@@ -141,3 +141,56 @@ def test_a_flood_sized_report_stays_small(monkeypatch) -> None:
     limits = _limits(report)
     assert limits["connections"] == {"total": 60000, "listed": 20000}
     assert limits["devices"]["total"] == 60001
+
+
+def _row(uid, src, dst, port, service, nbytes, stamp):
+    return {"uid": uid, "timestamp": stamp, "source_ip": src, "destination_ip": dst, "source_port": 40000 + int(stamp) % 1000,
+            "destination_port": port, "protocol": "tcp", "service": service, "zeek_state": "SF", "duration": 1.0,
+            "source_bytes": nbytes, "destination_bytes": nbytes, "history": ""}
+
+
+def test_a_quiet_connection_is_listed_even_when_chatty_ones_fill_the_limit(monkeypatch) -> None:
+    monkeypatch.setenv("ELEVADR_REPORT_MAX_CONNECTIONS", "50")
+    monkeypatch.delenv("ELEVADR_REPORT_MAX_UNIQUE_CONNECTIONS", raising=False)
+    rows = [_row(f"A{i}", "10.0.0.1", "10.0.0.2", 80, "http", 100_000, 1000.0 + i) for i in range(2000)]  # one very chatty connection
+    rows += [_row(f"B{i}", f"10.0.1.{i}", "10.0.0.3", 8080, "http-alt", 10, 5000.0 + i) for i in range(1, 11)]  # ten quiet ones
+    report = _build(rows)
+    listed = report["modules"]["connection_success_panel"]["connections"]
+    quiet = {c["src_endpoint.ip"] for c in listed if c["dst_endpoint.ip"] == "10.0.0.3"}
+    assert quiet == {f"10.0.1.{i}" for i in range(1, 11)}
+    assert len(listed) == 50
+    chatty = [c for c in listed if c["dst_endpoint.ip"] == "10.0.0.2"]
+    assert chatty and all(c["record_count"] == 2000 for c in chatty)  # the full number of records, not the listed ones
+    assert all(c["record_count"] == 1 for c in listed if c["dst_endpoint.ip"] == "10.0.0.3")
+    assert "connection_paths" not in _limits(report)  # all 11 distinct connections are listed
+
+
+def test_distinct_connections_beyond_the_unique_limit_are_reported(monkeypatch) -> None:
+    monkeypatch.setenv("ELEVADR_REPORT_MAX_CONNECTIONS", "100")
+    monkeypatch.setenv("ELEVADR_REPORT_MAX_UNIQUE_CONNECTIONS", "20")
+    rows = [_row(f"C{i}", f"10.0.{i // 200}.{i % 200}", "10.9.9.9", 443, "ssl", 10 + i, 1000.0 + i) for i in range(300)]
+    limits = _limits(_build(rows))
+    assert limits["connections"] == {"total": 300, "listed": 100}
+    assert limits["connection_paths"] == {"total": 300, "listed": 100}  # the spare room is filled with the busiest of the rest
+
+
+def test_a_unique_limit_of_zero_lists_every_distinct_connection(monkeypatch) -> None:
+    monkeypatch.setenv("ELEVADR_REPORT_MAX_CONNECTIONS", "10")
+    monkeypatch.setenv("ELEVADR_REPORT_MAX_UNIQUE_CONNECTIONS", "0")
+    rows = [_row(f"D{i}", f"10.1.0.{i}", "10.1.1.1", 22, "ssh", 1, 1000.0 + i) for i in range(1, 61)]
+    report = _build(rows)
+    assert len(report["modules"]["connection_success_panel"]["connections"]) == 60
+    assert "connection_paths" not in _limits(report)
+
+
+def test_every_source_and_destination_pair_keeps_a_path_when_paths_are_limited(monkeypatch) -> None:
+    monkeypatch.setenv("ELEVADR_REPORT_MAX_PATHS", "20")
+    rows = []
+    for port in range(100):  # one pair using a hundred services, each used a lot
+        for i in range(5):
+            rows.append(_row(f"P{port}-{i}", "10.1.1.1", "93.184.216.34", 1000 + port, "ssl", 10, 1000.0 + port * 10 + i))
+    for i in range(15):  # fifteen other pairs with one quiet connection each
+        rows.append(_row(f"Q{i}", "10.1.1.1", f"45.33.32.{i + 1}", 443, "ssl", 10, 9000.0 + i))
+    paths = _build(rows)["modules"]["suspicious_outbound_connections_panel"]
+    assert {p["dst_endpoint.ip"] for p in paths} >= {f"45.33.32.{i + 1}" for i in range(15)}
+    assert len(paths) == 20

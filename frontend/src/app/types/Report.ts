@@ -126,6 +126,8 @@ export interface ConnectionSuccessLine {
   state: string | null;
   history?: string | null;
   success: boolean;
+  /** Records in the capture for this source, destination and service, when the list was limited and one record stands for many. */
+  record_count?: number;
 }
 
 export interface ConnectionSuccessPanel {

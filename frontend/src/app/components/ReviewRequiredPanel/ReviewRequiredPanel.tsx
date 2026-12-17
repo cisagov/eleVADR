@@ -148,6 +148,7 @@ export function portBasedOtHints(report: ElevadrReport): PortHint[] {
 const LIMIT_LABELS: Record<string, string> = {
   findings: "findings (most severe first)",
   connections: "connections",
+  connection_paths: "distinct connections (host pair and service)",
   devices: "hosts",
   outbound_paths: "outbound paths",
   cross_segment_paths: "cross-segment paths",

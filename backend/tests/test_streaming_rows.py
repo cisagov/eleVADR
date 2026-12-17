@@ -243,7 +243,15 @@ def test_the_listed_connections_are_exactly_the_ones_the_old_selection_chose(mon
     everything = [report_builder_row(row) for row in ordered]
     devices = {"10.0.2.3", "8.8.1.8"}
     expected = report_builder._most_relevant_connections(everything, devices, {"modbus", "dnp3", "s7comm", "enip", "bacnet", "mms", "iec61850"}, cap) if cap and len(everything) > cap else everything
-    assert listed == expected
+    listed = [{k: v for k, v in row.items() if k != "record_count"} for row in listed]
+    if cap == 0 or cap >= 300:
+        assert listed == expected
+    else:
+        # A limited list now keeps one record for every distinct connection before anything else (the old selection
+        # chose by relevance and volume only), so it is a time-ordered subset of the rows with the limit's size.
+        assert len(listed) == cap
+        positions = [everything.index(row) for row in listed]
+        assert positions == sorted(positions)
     summary = report["modules"]["connection_success_panel"]["summary"]
     assert summary["successful_count"] + summary["unsuccessful_count"] == 300
     assert summary["successful_count"] == sum(1 for row in everything if row["success"])

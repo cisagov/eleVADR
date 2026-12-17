@@ -107,6 +107,45 @@ describe("NetworkTopology interaction regression", () => {
     }
   });
 
+  it("counts a listed connection as the records it stands for", () => {
+    const rows = denseReport.modules.connection_success_panel.connections;
+    const target = rows.findIndex(
+      (row) =>
+        row["src_endpoint.ip"] === "10.31.0.7" &&
+        row["dst_endpoint.ip"] === "10.30.0.10" &&
+        row["service.name"] === "modbus",
+    );
+    expect(target).toBeGreaterThanOrEqual(0);
+    const counted = {
+      ...denseReport,
+      modules: {
+        ...denseReport.modules,
+        connection_success_panel: {
+          ...denseReport.modules.connection_success_panel,
+          connections: rows.map((row, index) =>
+            index === target ? { ...row, record_count: 1234 } : row,
+          ),
+        },
+      },
+    } as ElevadrReport;
+    render(
+      <NetworkTopology
+        report={counted}
+        filters={[]}
+        onFilter={vi.fn()}
+        onSelect={vi.fn()}
+        onStateChange={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Expand OT, /i }));
+    const labels = screen
+      .getAllByRole("button")
+      .map((item) => item.getAttribute("aria-label") || "");
+    expect(labels.some((label) => /\b1\d{3} observations/.test(label))).toBe(
+      true,
+    );
+  });
+
   it("selects a device on click without opening details", () => {
     const { onSelect } = renderTopology();
     const node = firstDeviceButton();
@@ -175,9 +214,7 @@ describe("NetworkTopology interaction regression", () => {
 
     const selectedIp = first.onFilter.mock.calls[0]?.[0]?.value as string;
     first.unmount();
-    const second = renderTopology([
-      { key: "ip", value: selectedIp, label: "Device" },
-    ]);
+    renderTopology([{ key: "ip", value: selectedIp, label: "Device" }]);
     const matchingNode = screen
       .getAllByRole("button", {
         name: new RegExp(`device ${selectedIp.replaceAll(".", "\\.")}$`, "i"),

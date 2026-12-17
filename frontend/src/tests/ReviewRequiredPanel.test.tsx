@@ -132,12 +132,14 @@ describe("review required panel", () => {
           connections: { total: 186742, listed: 20000 },
           devices: { total: 90001, listed: 5000 },
           outbound_paths: { total: 10, listed: 10 },
+          connection_paths: { total: 30000, listed: 20000 },
         },
       },
     };
     expect(reportLimitSummary(limited)).toEqual([
       "20,000 of 186,742 connections",
       "5,000 of 90,001 hosts",
+      "20,000 of 30,000 distinct connections (host pair and service)",
     ]);
     const { container } = render(<ReviewRequiredPanel report={limited} />);
     expect(container.textContent).toContain(

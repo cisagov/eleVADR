@@ -393,8 +393,20 @@ def _most_relevant_connections(
 
 
 def _busiest(rows: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
-    """Keep the ``cap`` paths with the most connections, in their original order."""
-    keep = sorted(sorted(range(len(rows)), key=lambda index: (-int(rows[index].get("count") or 0), index))[:cap])
+    """Keep ``cap`` paths, in their original order: the busiest path of every source and destination pair first (so no pair
+    disappears because another is chattier), then the busiest of what is left."""
+    order = sorted(range(len(rows)), key=lambda index: (-int(rows[index].get("count") or 0), index))
+    seen_pairs: set[tuple[Any, Any]] = set()
+    first: list[int] = []
+    rest: list[int] = []
+    for index in order:
+        pair = (rows[index].get("src_endpoint.ip"), rows[index].get("dst_endpoint.ip"))
+        if pair in seen_pairs:
+            rest.append(index)
+        else:
+            seen_pairs.add(pair)
+            first.append(index)
+    keep = sorted((first + rest)[:cap])
     return [rows[index] for index in keep]
 
 
@@ -464,6 +476,14 @@ def build_elevadr_report(
     connection_cap = _limit("ELEVADR_REPORT_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)
     pending: list[tuple[tuple[int, int], tuple[Any, ...], dict[str, Any]]] = []  # (rank, time-order key, row)
     worst_kept: tuple[int, int] | None = None
+    # One best-ranked representative per distinct connection (source, destination, service), so a quiet connection is listed
+    # even when busier ones fill the limit. Each slot is [records, rank, time-order key, entry].
+    # The distinct connections (source, destination, service) that are always listed; by default they share the connection limit.
+    unique_cap = _limit("ELEVADR_REPORT_MAX_UNIQUE_CONNECTIONS", connection_cap)
+    track_cap = 2 * unique_cap if unique_cap else 0
+    edge_slots: dict[tuple[str, str, str], list[Any]] = {}
+    untracked_edges: set[tuple[str, str, str]] = set()
+    slot_floor: tuple[int, int] | None = None
     outbound_counts: Counter[tuple[str, str, int, str]] = Counter()
     cross_counts: Counter[tuple[str, str, int, str]] = Counter()
 
@@ -531,8 +551,25 @@ def build_elevadr_report(
         # then the busiest. Only about twice the limit is held at any moment.
         relevant = src in finding_devices or dst in finding_devices or service.lower() in ot_service_names
         rank = (0 if relevant else 1, -((entry["orig_bytes"] or 0) + (entry["resp_bytes"] or 0)))
+        time_key = _connection_sort_key(row)
+        if connection_cap and src and dst:
+            edge_key = (src, dst, service)
+            slot = edge_slots.get(edge_key)
+            if slot is not None:
+                slot[0] += 1
+                if rank < slot[1]:
+                    slot[1], slot[2], slot[3] = rank, time_key, entry
+            elif edge_key in untracked_edges or (slot_floor is not None and rank > slot_floor):
+                untracked_edges.add(edge_key)
+            else:
+                edge_slots[edge_key] = [1, rank, time_key, entry]
+                if track_cap and len(edge_slots) >= track_cap:  # keep only the best-ranked distinct connections in memory
+                    best = sorted(edge_slots.items(), key=lambda item: (item[1][1], item[1][2]))
+                    untracked_edges.update(key for key, _slot in best[unique_cap:])
+                    edge_slots = dict(best[:unique_cap])
+                    slot_floor = best[unique_cap - 1][1][1]
         if not (connection_cap and worst_kept is not None and rank > worst_kept):
-            pending.append((rank, _connection_sort_key(row), entry))
+            pending.append((rank, time_key, entry))
             if connection_cap and len(pending) >= 2 * connection_cap:
                 pending.sort(key=_pending_order)
                 del pending[connection_cap:]
@@ -627,10 +664,29 @@ def build_elevadr_report(
     # A connection here is one unique host pair and protocol (the same key the web interface uses).
     pending.sort(key=_pending_order)
     if connection_cap and total_connections > connection_cap:
-        del pending[connection_cap:]
+        # Every distinct connection keeps its best-ranked record (up to the unique limit), then the remaining room goes to the
+        # most relevant and busiest records. Records that share a connection carry how many there were in all.
+        reps = sorted(edge_slots.values(), key=lambda slot: (slot[1], slot[2]))
+        if unique_cap:
+            del reps[unique_cap:]
+        rep_ids = {id(slot[3]) for slot in reps}
+        fill = [item for item in pending if id(item[2]) not in rep_ids][: max(connection_cap - len(reps), 0)]
+        pending = [(slot[1], slot[2], slot[3]) for slot in reps] + fill
+        listed_edges: set[tuple[str, str, str]] = set()
+        for _rank, _key, entry in pending:
+            src_ip, dst_ip = entry["src_endpoint.ip"], entry["dst_endpoint.ip"]
+            if src_ip and dst_ip:
+                edge_key = (src_ip, dst_ip, entry["service.name"])
+                listed_edges.add(edge_key)
+                if edge_key in edge_slots and edge_key not in untracked_edges:
+                    entry["record_count"] = edge_slots[edge_key][0]
         limits["connections"] = {"total": total_connections, "listed": len(pending)}
+        distinct_edges = len(set(edge_slots) | untracked_edges)
+        if distinct_edges > len(listed_edges):
+            limits["connection_paths"] = {"total": distinct_edges, "listed": len(listed_edges)}
     report_connections = [entry for _rank, _key, entry in sorted(pending, key=lambda item: item[1])]
     pending = []
+    edge_slots = {}
     report_id = f"elevadr-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
 
     report = {
