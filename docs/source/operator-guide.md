@@ -353,6 +353,8 @@ under "Review required", for example "20,000 of 186,742 connections · 5,000 of 
 the environment variables `ELEVADR_REPORT_MAX_CONNECTIONS`, `ELEVADR_REPORT_MAX_DEVICES` and `ELEVADR_REPORT_MAX_PATHS`
 (`0` removes a limit; a very large report may then fail to load).
 
+**Reading a very large report.** The Connections table and the Network Topology graph are drawn from the connections that were listed, so on a very large capture they show a prioritized subset: quiet conversations between hosts that have no findings can be missing, even though they are counted in the totals. Use the totals, the findings and the detector coverage when you need completeness, and the graph for orientation. In the same way, each finding keeps a sample of its evidence (for example at most 100 connection records, 500 ports and 200 devices), while its `metadata` usually holds the full counts.
+
 JSON responses of 8 KB or more are gzip-compressed when the browser accepts it (all current browsers do), which shrinks a large
 report several times over the wire and speeds up loading it. Set `ELEVADR_RESPONSE_GZIP_LEVEL` to `0` to turn this off or to
 `1`-`9` to trade CPU for size (default `5`). In the browser, a report of 256 KB or more is also parsed in a background worker so
